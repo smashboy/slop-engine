@@ -1,0 +1,82 @@
+{
+  "cases": [
+    {
+      "name": "world.hierarchy",
+      "descriptor": {
+        "id": "hecs",
+        "version": "0.1.0",
+        "contract_versions": {
+          "min_inclusive": "0.1.0",
+          "max_exclusive": "0.2.0"
+        },
+        "category": "world",
+        "required_host_services": [],
+        "capabilities": {
+          "portable": [
+            "world_storage"
+          ],
+          "non_portable_extensions": []
+        },
+        "portability_notes": [
+          "Persistent IDs and component schemas are engine-owned."
+        ],
+        "unsupported_features": [],
+        "diagnostic_counters": []
+      },
+      "failure": null,
+      "skipped": null
+    },
+    {
+      "name": "world.dynamic_schema",
+      "descriptor": {
+        "id": "hecs",
+        "version": "0.1.0",
+        "contract_versions": {
+          "min_inclusive": "0.1.0",
+          "max_exclusive": "0.2.0"
+        },
+        "category": "world",
+        "required_host_services": [],
+        "capabilities": {
+          "portable": [
+            "world_storage"
+          ],
+          "non_portable_extensions": []
+        },
+        "portability_notes": [
+          "Persistent IDs and component schemas are engine-owned."
+        ],
+        "unsupported_features": [],
+        "diagnostic_counters": []
+      },
+      "failure": null,
+      "skipped": null
+    },
+    {
+      "name": "world.replace",
+      "descriptor": {
+        "id": "hecs",
+        "version": "0.1.0",
+        "contract_versions": {
+          "min_inclusive": "0.1.0",
+          "max_exclusive": "0.2.0"
+        },
+        "category": "world",
+        "required_host_services": [],
+        "capabilities": {
+          "portable": [
+            "world_storage"
+          ],
+          "non_portable_extensions": []
+        },
+        "portability_notes": [
+          "Persistent IDs and component schemas are engine-owned."
+        ],
+        "unsupported_features": [],
+        "diagnostic_counters": []
+      },
+      "failure": null,
+      "skipped": null
+    }
+  ]
+}

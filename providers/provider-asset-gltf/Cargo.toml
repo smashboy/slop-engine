@@ -1,0 +1,30 @@
+[package]
+name = "provider-asset-gltf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+raylib-preview = ["provider-render-raylib/native-raylib"]
+
+[dependencies]
+engine_core.workspace = true
+engine_asset_api.workspace = true
+serde_json.workspace = true
+gltf.workspace = true
+image.workspace = true
+sha2.workspace = true
+base64.workspace = true
+hound.workspace = true
+lewton.workspace = true
+
+[dev-dependencies]
+provider-render-raylib = { path = "../provider-render-raylib" }
+engine_render_api.workspace = true
+engine_platform_api.workspace = true
+
+[[example]]
+name = "asset_preview"
+required-features = ["raylib-preview"]
+

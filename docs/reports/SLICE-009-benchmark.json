@@ -1,0 +1,58 @@
+{
+  "architecture": "x86_64",
+  "entities": 50000,
+  "frames": 30,
+  "os": "windows",
+  "repeats": 3,
+  "samples": [
+    {
+      "checksum": 42562500.0,
+      "hecs": {
+        "frames_ms": 4.7334,
+        "spawn_ms": 8.2208
+      },
+      "hecs_provider": {
+        "frames_ms": 34.2414,
+        "spawn_ms": 82.9031
+      },
+      "repeat": 0,
+      "shipyard": {
+        "frames_ms": 17.2733,
+        "spawn_ms": 10.6272
+      }
+    },
+    {
+      "checksum": 42562500.0,
+      "hecs": {
+        "frames_ms": 6.277200000000001,
+        "spawn_ms": 7.769299999999999
+      },
+      "hecs_provider": {
+        "frames_ms": 33.6753,
+        "spawn_ms": 84.2289
+      },
+      "repeat": 1,
+      "shipyard": {
+        "frames_ms": 18.3027,
+        "spawn_ms": 10.892199999999999
+      }
+    },
+    {
+      "checksum": 42562500.0,
+      "hecs": {
+        "frames_ms": 4.6102,
+        "spawn_ms": 9.985600000000002
+      },
+      "hecs_provider": {
+        "frames_ms": 34.2678,
+        "spawn_ms": 84.5527
+      },
+      "repeat": 2,
+      "shipyard": {
+        "frames_ms": 22.2903,
+        "spawn_ms": 10.2016
+      }
+    }
+  ],
+  "workload": "typed_transform_velocity_renderable_v1"
+}

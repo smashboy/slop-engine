@@ -1,0 +1,74 @@
+{
+  "cases": [
+    {
+      "name": "renderer.lifecycle",
+      "descriptor": {
+        "id": "raylib",
+        "version": "0.1.0",
+        "contract_versions": {
+          "min_inclusive": "0.1.0",
+          "max_exclusive": "0.2.0"
+        },
+        "category": "renderer",
+        "required_host_services": [],
+        "capabilities": {
+          "portable": [
+            "mesh_rendering",
+            "instancing"
+          ],
+          "non_portable_extensions": [
+            "provider.raylib.bundled_window"
+          ]
+        },
+        "portability_notes": [
+          "Raylib owns the window and presentation surface on the initializing thread.",
+          "Instancing groups opaque assets by material and transform handedness.",
+          "GLB textures must be embedded; base-color textures are rendered."
+        ],
+        "unsupported_features": [
+          "skinned_playback",
+          "shadow_maps",
+          "render_to_texture"
+        ],
+        "diagnostic_counters": []
+      },
+      "failure": null,
+      "skipped": null
+    },
+    {
+      "name": "renderer.errors",
+      "descriptor": {
+        "id": "raylib",
+        "version": "0.1.0",
+        "contract_versions": {
+          "min_inclusive": "0.1.0",
+          "max_exclusive": "0.2.0"
+        },
+        "category": "renderer",
+        "required_host_services": [],
+        "capabilities": {
+          "portable": [
+            "mesh_rendering",
+            "instancing"
+          ],
+          "non_portable_extensions": [
+            "provider.raylib.bundled_window"
+          ]
+        },
+        "portability_notes": [
+          "Raylib owns the window and presentation surface on the initializing thread.",
+          "Instancing groups opaque assets by material and transform handedness.",
+          "GLB textures must be embedded; base-color textures are rendered."
+        ],
+        "unsupported_features": [
+          "skinned_playback",
+          "shadow_maps",
+          "render_to_texture"
+        ],
+        "diagnostic_counters": []
+      },
+      "failure": null,
+      "skipped": null
+    }
+  ]
+}

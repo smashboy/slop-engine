@@ -1,0 +1,26 @@
+digraph Engine {
+  graph [rankdir=TB, bgcolor="white", pad="0.25", nodesep="0.35", ranksep="0.48", fontname="Arial", label="AI-Native Game Engine — v0.4", labelloc=t, fontsize=20];
+  node [shape=box, style="rounded,filled", fillcolor="#eef4fb", color="#54708c", fontname="Arial", fontsize=10, margin="0.14,0.09"];
+  edge [color="#64748b", arrowsize=0.7];
+  ai [label="External AI agent\nJSON-RPC / MCP adapter", fillcolor="#e8f2ff"];
+  author [label="AI Authoring Service\ninspect · validate · patch · test"];
+  project [label="Engine-owned project model\nIDs · scenes · schemas · assets"];
+  core [label="ENGINE CORE\nruntime · components · state machines\nprovider registry · diagnostics", fillcolor="#dcebe3", color="#4c8064", penwidth=1.5];
+  world [label="WorldBackend\nhecs initial provider"];
+  render [label="RendererBackend\nRaylib initial provider"];
+  physics [label="PhysicsBackend\nJolt initial provider (oxijolt)"];
+  audio [label="AudioBackend\nKira initial provider"];
+  platform [label="Platform host\nRaylib window / input"];
+  ui [label="Observer UI\negui panels + egui_plot"];
+  bridge [label="UI bridge\negui ↔ Raylib (replaceable)"];
+  diag [label="Normalized diagnostics\ncaptures · replay · comparisons"];
+  external [label="External content tools\nmodels · textures · rigs · animation · audio", fillcolor="#fff4df"];
+  importer [label="Asset import pipeline\nglTF / image / audio metadata"];
+  ai -> author; author -> project; project -> core; external -> importer; importer -> project;
+  core -> world; core -> render; core -> physics; core -> audio; core -> diag;
+  platform -> render [dir=both, label="surface / events", fontsize=8];
+  core -> ui [label="ObserverSnapshot", fontsize=8]; ui -> core [label="ObserverCommand", fontsize=8];
+  ui -> bridge [dir=both]; bridge -> platform [dir=both];
+  {rank=same; world; render; physics; audio;}
+  {rank=same; ui; bridge; diag;}
+}

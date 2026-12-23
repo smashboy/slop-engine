@@ -1,0 +1,31 @@
+[package]
+name = "engine_host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "engine-host"
+path = "src/main.rs"
+
+[features]
+default = []
+renderer-raylib = ["dep:provider-render-raylib", "provider-render-raylib/native-raylib"]
+physics-jolt = ["dep:provider-physics-jolt"]
+audio-kira = ["dep:provider-audio-kira"]
+world-hecs = ["dep:provider-world-hecs"]
+platform-raylib = ["dep:provider-platform-raylib"]
+asset-gltf = ["dep:provider-asset-gltf"]
+ui-egui-raylib = ["dep:provider-ui-egui-raylib"]
+
+[dependencies]
+engine_platform_api.workspace = true
+provider-render-raylib = { path = "../../providers/provider-render-raylib", optional = true }
+provider-physics-jolt = { path = "../../providers/provider-physics-jolt", optional = true }
+provider-audio-kira = { path = "../../providers/provider-audio-kira", optional = true }
+provider-world-hecs = { path = "../../providers/provider-world-hecs", optional = true }
+provider-platform-raylib = { path = "../../providers/provider-platform-raylib", optional = true }
+provider-asset-gltf = { path = "../../providers/provider-asset-gltf", optional = true }
+provider-ui-egui-raylib = { path = "../../providers/provider-ui-egui-raylib", optional = true }
+
