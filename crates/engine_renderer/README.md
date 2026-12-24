@@ -14,8 +14,15 @@ model and GPU resources on that same thread.
 
 The blockout example uses `CameraController`: right mouse drag orbits, middle
 drag pans parallel to the camera view, and wheel input zooms smoothly.
-`RenderPrimitive` supports grid, RGB axes,
-wire bounds, and cubes. It also registers two sample `engine_world` cells and
+`MeshLodConfig` describes pre-authored model paths, increasing transition
+distances, and an anti-flicker hysteresis width. A per-object `LodSelector`
+keeps its current level inside the hysteresis band. The bootstrap loads a
+roofed house, a box, and a low-poly proxy, then draws only the selected handle
+and reports its level and distance in the overlay. Missing model files return
+an upload error that includes the LOD level and source path.
+
+`RenderPrimitive` supports grid, RGB axes, wire bounds, and cubes. It also
+registers two sample `engine_world` cells and
 draws their bounds through renderer-neutral debug primitives. The streaming
 example prepares cell sources on a worker, uploads models on the renderer
 thread, removes distant handles, and shows state/failure diagnostics in a 2D

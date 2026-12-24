@@ -56,6 +56,15 @@ impl Vec3 {
         Self { x, y, z }
     }
 
+    /// Euclidean distance to another renderer-space point in metres.
+    #[must_use]
+    pub fn distance(self, other: Self) -> f32 {
+        let x = f64::from(self.x) - f64::from(other.x);
+        let y = f64::from(self.y) - f64::from(other.y);
+        let z = f64::from(self.z) - f64::from(other.z);
+        (x.mul_add(x, y.mul_add(y, z * z))).sqrt() as f32
+    }
+
     /// Convert a domain world position in metres to renderer coordinates.
     pub fn from_world_position(
         position: engine_core::spatial::WorldPosition,
@@ -292,6 +301,168 @@ pub struct StaticMesh {
     pub transform: RenderTransform,
     /// Neutral or debug material.
     pub material: MaterialDescription,
+}
+
+/// One pre-authored representation in a mesh LOD set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LodRepresentation {
+    /// Source model path. It is resolved by the renderer when the LOD set is loaded.
+    pub asset_reference: String,
+}
+
+impl LodRepresentation {
+    /// Describe one pre-authored LOD asset reference.
+    #[must_use]
+    pub fn new(asset_reference: impl Into<String>) -> Self {
+        Self {
+            asset_reference: asset_reference.into(),
+        }
+    }
+}
+
+/// Pre-authored mesh levels and adjacent distance thresholds.
+///
+/// For `n` representations, `n - 1` thresholds define near-to-far transitions.
+/// Hysteresis is a symmetric band around every threshold: selection moves to a
+/// farther level above `threshold + hysteresis/2` and returns to a nearer level
+/// below `threshold - hysteresis/2`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshLodConfig {
+    representations: Vec<LodRepresentation>,
+    transition_distances_m: Vec<f32>,
+    hysteresis_m: f32,
+}
+
+impl MeshLodConfig {
+    /// Validate pre-authored references, increasing thresholds, and a
+    /// non-overlapping anti-flicker band.
+    pub fn new(
+        representations: Vec<LodRepresentation>,
+        transition_distances_m: Vec<f32>,
+        hysteresis_m: f32,
+    ) -> EngineResult<Self> {
+        if representations.len() < 2 {
+            return Err(EngineError::new(
+                "mesh LOD config requires at least two representations",
+            ));
+        }
+        if representations
+            .iter()
+            .any(|representation| representation.asset_reference.trim().is_empty())
+        {
+            return Err(EngineError::new(
+                "mesh LOD asset references must not be empty",
+            ));
+        }
+        if transition_distances_m.len() + 1 != representations.len() {
+            return Err(EngineError::new(format!(
+                "mesh LOD config has {} representations but {} transition distances",
+                representations.len(),
+                transition_distances_m.len()
+            )));
+        }
+        if transition_distances_m
+            .iter()
+            .any(|distance| !distance.is_finite() || *distance <= 0.0)
+            || transition_distances_m
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
+        {
+            return Err(EngineError::new(
+                "mesh LOD transition distances must be positive, finite, and strictly increasing",
+            ));
+        }
+        if !hysteresis_m.is_finite() || hysteresis_m < 0.0 {
+            return Err(EngineError::new(
+                "mesh LOD hysteresis must be finite and non-negative",
+            ));
+        }
+        if transition_distances_m
+            .windows(2)
+            .any(|pair| hysteresis_m >= pair[1] - pair[0])
+        {
+            return Err(EngineError::new(
+                "mesh LOD hysteresis must be smaller than the gap between adjacent transitions",
+            ));
+        }
+        let half_hysteresis = hysteresis_m * 0.5;
+        if transition_distances_m.iter().any(|distance| {
+            *distance <= half_hysteresis || !(*distance + half_hysteresis).is_finite()
+        }) {
+            return Err(EngineError::new(
+                "mesh LOD hysteresis must leave a positive finite transition band",
+            ));
+        }
+        Ok(Self {
+            representations,
+            transition_distances_m,
+            hysteresis_m,
+        })
+    }
+
+    /// Pre-authored mesh representations ordered from near to far.
+    #[must_use]
+    pub fn representations(&self) -> &[LodRepresentation] {
+        &self.representations
+    }
+
+    /// Distance thresholds from one level to the next, in metres.
+    #[must_use]
+    pub fn transition_distances_m(&self) -> &[f32] {
+        &self.transition_distances_m
+    }
+
+    /// Symmetric hysteresis width applied around each transition threshold.
+    #[must_use]
+    pub const fn hysteresis_m(&self) -> f32 {
+        self.hysteresis_m
+    }
+}
+
+/// Per-renderable LOD selection state. Keep one selector with the rendered
+/// object; it does not depend on world or ECS identity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LodSelector {
+    selected_level: usize,
+}
+
+impl LodSelector {
+    /// Current level index, with zero being the nearest representation.
+    #[must_use]
+    pub const fn selected_level(self) -> usize {
+        self.selected_level
+    }
+
+    /// Select a representation for the distance in metres while retaining the
+    /// current level inside threshold hysteresis bands.
+    pub fn select_for_distance(
+        &mut self,
+        config: &MeshLodConfig,
+        distance_m: f32,
+    ) -> EngineResult<usize> {
+        if !distance_m.is_finite() || distance_m < 0.0 {
+            return Err(EngineError::new(
+                "mesh LOD camera distance must be finite and non-negative",
+            ));
+        }
+        if self.selected_level >= config.representations.len() {
+            return Err(EngineError::new(
+                "mesh LOD selector level is not valid for this configuration",
+            ));
+        }
+        let half_hysteresis = config.hysteresis_m * 0.5;
+        while self.selected_level < config.transition_distances_m.len()
+            && distance_m >= config.transition_distances_m[self.selected_level] + half_hysteresis
+        {
+            self.selected_level += 1;
+        }
+        while self.selected_level > 0
+            && distance_m < config.transition_distances_m[self.selected_level - 1] - half_hysteresis
+        {
+            self.selected_level -= 1;
+        }
+        Ok(self.selected_level)
+    }
 }
 
 /// Opaque renderer-owned resource identity for an uploaded cell mesh.

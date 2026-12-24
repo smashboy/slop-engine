@@ -1,7 +1,7 @@
 use engine_renderer::{
-    Camera3D, CameraController, CameraInput, MaterialDescription, MeshDescription, MeshGeometry,
-    RenderPrimitive, RenderTransform, RendererConfig, Rgba8, StaticMesh, Vec3,
-    validate_render_scene,
+    Camera3D, CameraController, CameraInput, LodRepresentation, LodSelector, MaterialDescription,
+    MeshDescription, MeshGeometry, MeshLodConfig, RenderPrimitive, RenderTransform, RendererConfig,
+    Rgba8, StaticMesh, Vec3, validate_render_scene,
 };
 
 #[test]
@@ -55,6 +55,91 @@ fn orbit_camera_pan_tracks_the_camera_screen_plane() {
     assert!(target.x < 0.0, "dragging right pans the scene to the right");
     assert!(target.z > 0.0, "screen-right follows the orbit yaw");
     assert_eq!(target.y, 0.0, "horizontal pan does not change elevation");
+}
+
+fn three_level_lod() -> MeshLodConfig {
+    MeshLodConfig::new(
+        vec![
+            LodRepresentation::new("lod/detailed.obj"),
+            LodRepresentation::new("lod/simple.obj"),
+            LodRepresentation::new("lod/proxy.obj"),
+        ],
+        vec![12.0, 28.0],
+        2.0,
+    )
+    .expect("valid three-level LOD")
+}
+
+#[test]
+fn lod_selector_changes_between_three_levels_with_hysteresis() {
+    let config = three_level_lod();
+    let mut selector = LodSelector::default();
+
+    assert_eq!(selector.select_for_distance(&config, 12.9).unwrap(), 0);
+    assert_eq!(selector.select_for_distance(&config, 13.0).unwrap(), 1);
+    assert_eq!(selector.select_for_distance(&config, 11.5).unwrap(), 1);
+    assert_eq!(selector.select_for_distance(&config, 10.9).unwrap(), 0);
+    assert_eq!(selector.select_for_distance(&config, 29.0).unwrap(), 2);
+    assert_eq!(selector.select_for_distance(&config, 27.5).unwrap(), 2);
+    assert_eq!(selector.select_for_distance(&config, 26.9).unwrap(), 1);
+}
+
+#[test]
+fn lod_selector_state_is_per_object_and_independent_from_world_identity() {
+    let config = three_level_lod();
+    let mut near_object = LodSelector::default();
+    let mut distant_object = LodSelector::default();
+
+    assert_eq!(near_object.select_for_distance(&config, 5.0).unwrap(), 0);
+    assert_eq!(
+        distant_object.select_for_distance(&config, 40.0).unwrap(),
+        2
+    );
+    assert_eq!(near_object.selected_level(), 0);
+}
+
+#[test]
+fn lod_config_rejects_missing_references_and_invalid_thresholds() {
+    assert!(
+        MeshLodConfig::new(
+            vec![
+                LodRepresentation::new("lod/near.obj"),
+                LodRepresentation::new(" ")
+            ],
+            vec![10.0],
+            1.0,
+        )
+        .is_err()
+    );
+    assert!(
+        MeshLodConfig::new(
+            vec![
+                LodRepresentation::new("lod/near.obj"),
+                LodRepresentation::new("lod/mid.obj"),
+                LodRepresentation::new("lod/far.obj"),
+            ],
+            vec![20.0, 10.0],
+            1.0,
+        )
+        .is_err()
+    );
+    assert!(
+        MeshLodConfig::new(
+            vec![
+                LodRepresentation::new("lod/near.obj"),
+                LodRepresentation::new("lod/mid.obj"),
+                LodRepresentation::new("lod/far.obj"),
+            ],
+            vec![10.0, 11.0],
+            1.0,
+        )
+        .is_err()
+    );
+    assert!(
+        LodSelector::default()
+            .select_for_distance(&three_level_lod(), f32::NAN)
+            .is_err()
+    );
 }
 
 #[test]

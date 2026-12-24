@@ -1,7 +1,8 @@
 use engine_core::EngineResult;
 use engine_renderer::{
-    CameraController, MaterialDescription, MeshDescription, MeshGeometry, RenderMeshHandle,
-    RenderPrimitive, RenderTransform, Renderer, RendererConfig, Rgba8, StaticMesh, Vec3,
+    CameraController, LodRepresentation, LodSelector, MaterialDescription, MeshDescription,
+    MeshGeometry, MeshLodConfig, RenderMeshHandle, RenderPrimitive, RenderTransform, Renderer,
+    RendererConfig, Rgba8, StaticMesh, Vec3,
 };
 use engine_runtime::CellPreparationWorker;
 use engine_world::{
@@ -20,6 +21,37 @@ fn main() -> EngineResult<()> {
     let config = RendererConfig::new("Open World Engine - Blockout Scene", 1280, 720)?;
     let mut renderer = Renderer::new(config)?;
     let mut camera = CameraController::new(Vec3::new(0.0, 0.0, 0.0));
+    let lod_object_position = Vec3::new(-8.0, 2.0, 0.0);
+    let lod_config = MeshLodConfig::new(
+        vec![
+            LodRepresentation::new("assets/blockout/lod0_detailed_house.obj"),
+            LodRepresentation::new("assets/blockout/center.obj"),
+            LodRepresentation::new("assets/blockout/lod2_low_poly_proxy.obj"),
+        ],
+        vec![15.0, 30.0],
+        2.0,
+    )?;
+    let lod_handles = lod_config
+        .representations()
+        .iter()
+        .enumerate()
+        .map(|(level, representation)| {
+            renderer
+                .upload_cell_model(
+                    &representation.asset_reference,
+                    lod_object_position,
+                    Vec3::new(1.0, 1.0, 1.0),
+                    MaterialDescription::NEUTRAL.color,
+                )
+                .map_err(|error| {
+                    engine_core::EngineError::new(format!(
+                        "LOD level {level} source '{}' could not be loaded: {error}",
+                        representation.asset_reference
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut lod_selector = LodSelector::default();
 
     let ground = StaticMesh {
         mesh: MeshDescription {
@@ -89,6 +121,8 @@ fn main() -> EngineResult<()> {
     while !renderer.should_close() {
         camera.update(renderer.camera_input())?;
         let camera_state = camera.camera()?;
+        let lod_distance_m = camera_state.position.distance(lod_object_position);
+        let selected_lod = lod_selector.select_for_distance(&lod_config, lod_distance_m)?;
         let requests =
             streamer.update_focus(&world_cells, camera_state.target.to_world_position(), 0)?;
         for coord in requests {
@@ -154,11 +188,12 @@ fn main() -> EngineResult<()> {
         }
 
         let meshes = [ground];
-        let handles = loaded_cell_meshes
+        let mut handles = loaded_cell_meshes
             .values()
             .flatten()
             .copied()
             .collect::<Vec<_>>();
+        handles.push(lod_handles[selected_lod]);
         let mut debug = vec![
             RenderPrimitive::Grid {
                 slices: 40,
@@ -180,6 +215,12 @@ fn main() -> EngineResult<()> {
             overlay.push(focus);
         }
         overlay.push("RMB orbit | MMB pan | Mouse wheel zoom".to_owned());
+        overlay.push(format!(
+            "LOD object: level {}/{} at {:.1} m (thresholds: 15 / 30 m)",
+            selected_lod,
+            lod_config.representations().len() - 1,
+            lod_distance_m
+        ));
         for cell in world_cells.iter() {
             let state = streamer
                 .status(cell.id.coord)
