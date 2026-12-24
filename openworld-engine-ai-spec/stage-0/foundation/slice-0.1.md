@@ -1,6 +1,6 @@
 # Slice 0.1 — Rust Workspace and Crate Boundaries
 
-**Status:** Not started  
+**Status:** Complete  
 **Stage:** Stage 0  
 **Goal:** Create a compiling Cargo workspace with the initial crate skeleton and documented dependency direction.
 
@@ -30,4 +30,36 @@ None. This is the first implementation slice.
 
 ## Completion record
 
-When implemented, add the actual files changed, commands/tests run, acceptance criteria results, and known limitations here. Do not mark complete based on intention alone.
+Implemented the root Cargo workspace and five foundation crates. The workspace has no third-party dependencies yet. Crates stay dependency-free until a slice adds a real contract; the documented direction is core -> subsystems -> runtime composition, with no reverse dependencies.
+
+### Files changed
+
+- `Cargo.toml`, `Cargo.lock`, `.gitignore`, and root `README.md`
+- `crates/engine_core/{Cargo.toml,README.md,src/lib.rs,src/error.rs}`
+- `crates/engine_ecs/{Cargo.toml,src/lib.rs}`
+- `crates/engine_physics/{Cargo.toml,src/lib.rs}`
+- `crates/engine_renderer/{Cargo.toml,src/lib.rs}`
+- `crates/engine_runtime/{Cargo.toml,src/lib.rs}`
+- This slice status record
+
+### Verification
+
+- `cargo fmt --all` — passed
+- `cargo fmt --all -- --check` — passed
+- `cargo check --workspace` — passed without warnings after removing unused dependency edges
+- `cargo test --workspace` — passed; 1 unit test passed
+
+### Acceptance criteria
+
+- [x] `cargo check --workspace` succeeds.
+- [x] Crate ownership and dependency direction are documented.
+- [x] No circular dependencies exist; current crates have no dependency edges.
+- [x] No unused placeholder crates or dependencies are added without a clear reason. The five crates correspond to Slice 0.2 renderer, Slice 0.3 physics, Slice 0.4 ECS, and their runtime composition root.
+
+### Known limitations
+
+- Crates other than `engine_core` are boundary skeletons. Renderer, physics, ECS, runtime APIs, and third-party integrations belong to their later foundation slices.
+
+### Recommended next slice
+
+- Slice 0.2 — Raylib Window and Renderer Bootstrap.

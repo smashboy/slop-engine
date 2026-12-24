@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/engine_core",
+    "crates/engine_ecs",
+    "crates/engine_physics",
+    "crates/engine_renderer",
+    "crates/engine_runtime",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
