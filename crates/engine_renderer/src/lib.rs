@@ -9,7 +9,7 @@ use raylib::prelude::{
     Camera3D as RaylibCamera3D, Color, RaylibDraw, RaylibDraw3D, RaylibMode3DExt, Vector2, Vector3,
 };
 use raylib::{RaylibHandle, RaylibThread};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Window configuration for the renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +158,14 @@ pub struct CameraInput {
     pub zoom_delta: f32,
 }
 
+/// Keyboard controls exposed by the bootstrap without leaking Raylib types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderKey {
+    Pause,
+    Faster,
+    Slower,
+}
+
 /// Orbit camera state for blockout and editor testing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraController {
@@ -242,6 +250,65 @@ impl Rgba8 {
     fn to_raylib(self) -> Color {
         Color::new(self.r, self.g, self.b, self.a)
     }
+}
+
+/// Simple sky, ambient tint, and sun values derived from an in-game hour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DayNightLighting {
+    pub sky_color: Rgba8,
+    pub ambient_color: Rgba8,
+    /// Direction from the scene toward the sun.
+    pub sun_direction: Vec3,
+    pub sun_intensity: f32,
+}
+
+impl DayNightLighting {
+    /// Approximate lighting parameters for an hour in `[0, 24)`.
+    pub fn from_hour(hour: f64) -> EngineResult<Self> {
+        if !hour.is_finite() || !(0.0..24.0).contains(&hour) {
+            return Err(EngineError::new(
+                "lighting hour must be finite and in [0, 24)",
+            ));
+        }
+        let phase = (hour - 6.0) * std::f64::consts::PI / 12.0;
+        let elevation = phase.sin() as f32;
+        let daylight = elevation.max(0.0);
+        let twilight = (1.0 - (elevation.abs() * 3.0).min(1.0)).max(0.0);
+        let mix = |night: u8, day: u8, dusk: u8| -> u8 {
+            let base = f32::from(night) + (f32::from(day) - f32::from(night)) * daylight;
+            (base + (f32::from(dusk) - base) * twilight)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        let azimuth = (hour / 24.0 * std::f64::consts::TAU) as f32;
+        let horizontal = (1.0 - elevation * elevation).max(0.0).sqrt();
+        Ok(Self {
+            sky_color: Rgba8::new(mix(12, 155, 205), mix(18, 205, 115), mix(42, 235, 105), 255),
+            ambient_color: Rgba8::new(mix(45, 185, 150), mix(52, 190, 115), mix(85, 175, 105), 255),
+            sun_direction: Vec3::new(
+                azimuth.cos() * horizontal,
+                elevation,
+                azimuth.sin() * horizontal,
+            ),
+            sun_intensity: 0.18 + daylight * 0.82,
+        })
+    }
+}
+
+fn apply_lighting(color: Rgba8, lighting: DayNightLighting) -> Rgba8 {
+    let tint = |channel: u8, ambient: u8| -> u8 {
+        (f32::from(channel)
+            * (0.36 + lighting.sun_intensity * 0.64)
+            * (0.7 + f32::from(ambient) / 255.0 * 0.3))
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Rgba8::new(
+        tint(color.r, lighting.ambient_color.r),
+        tint(color.g, lighting.ambient_color.g),
+        tint(color.b, lighting.ambient_color.b),
+        color.a,
+    )
 }
 
 /// Minimal mesh geometry supported by the blockout renderer.
@@ -469,11 +536,223 @@ impl LodSelector {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RenderMeshHandle(u64);
 
+/// Axis-aligned world-space bounds represented by a center and half extents.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderBounds {
+    /// World-space center in metres.
+    pub center: Vec3,
+    /// Non-negative half-widths along world X, Y, and Z in metres.
+    pub half_extents: Vec3,
+}
+
+impl RenderBounds {
+    /// Construct finite bounds with non-negative half extents.
+    pub fn new(center: Vec3, half_extents: Vec3) -> EngineResult<Self> {
+        if ![
+            center.x,
+            center.y,
+            center.z,
+            half_extents.x,
+            half_extents.y,
+            half_extents.z,
+        ]
+        .iter()
+        .all(|value| value.is_finite())
+            || half_extents.x < 0.0
+            || half_extents.y < 0.0
+            || half_extents.z < 0.0
+        {
+            return Err(EngineError::new(
+                "render bounds require a finite center and finite non-negative half extents",
+            ));
+        }
+        Ok(Self {
+            center,
+            half_extents,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FrustumPlane {
+    normal: Vec3,
+    distance: f32,
+}
+
+/// Six-plane perspective camera frustum used for conservative AABB culling.
+#[derive(Clone, Copy, Debug)]
+pub struct CameraFrustum {
+    planes: [FrustumPlane; 6],
+}
+
+impl CameraFrustum {
+    /// Build a perspective frustum from a camera, viewport aspect ratio, and
+    /// near/far clipping distances.
+    pub fn new(
+        camera: Camera3D,
+        aspect_ratio: f32,
+        near_distance_m: f32,
+        far_distance_m: f32,
+    ) -> EngineResult<Self> {
+        Camera3D::perspective(
+            camera.position,
+            camera.target,
+            camera.up,
+            camera.vertical_fov_degrees,
+        )?;
+        if !aspect_ratio.is_finite()
+            || aspect_ratio <= 0.0
+            || !near_distance_m.is_finite()
+            || near_distance_m <= 0.0
+            || !far_distance_m.is_finite()
+            || far_distance_m <= near_distance_m
+        {
+            return Err(EngineError::new(
+                "camera frustum requires a positive aspect ratio and finite ordered clip distances",
+            ));
+        }
+
+        let forward = normalize(subtract(camera.target, camera.position))?;
+        let right = normalize(cross(forward, camera.up))?;
+        let up = normalize(cross(right, forward))?;
+        let half_vertical_fov = (camera.vertical_fov_degrees.to_radians() * 0.5).tan();
+        let half_horizontal_fov = half_vertical_fov * aspect_ratio;
+        let mut planes = [
+            plane(forward, camera.position, -near_distance_m)?,
+            plane(scale(forward, -1.0), camera.position, far_distance_m)?,
+            plane(
+                add(scale(forward, half_horizontal_fov), right),
+                camera.position,
+                0.0,
+            )?,
+            plane(
+                subtract(scale(forward, half_horizontal_fov), right),
+                camera.position,
+                0.0,
+            )?,
+            plane(
+                add(scale(forward, half_vertical_fov), up),
+                camera.position,
+                0.0,
+            )?,
+            plane(
+                subtract(scale(forward, half_vertical_fov), up),
+                camera.position,
+                0.0,
+            )?,
+        ];
+        for item in &mut planes[2..] {
+            let normalized = normalize(item.normal)?;
+            item.distance /= length(item.normal);
+            item.normal = normalized;
+        }
+        Ok(Self { planes })
+    }
+
+    /// Whether an AABB intersects or is inside all six frustum planes.
+    #[must_use]
+    pub fn intersects(self, bounds: RenderBounds) -> bool {
+        self.planes.iter().all(|item| {
+            let projected_radius = item.normal.x.abs() * bounds.half_extents.x
+                + item.normal.y.abs() * bounds.half_extents.y
+                + item.normal.z.abs() * bounds.half_extents.z;
+            // Keep bounds slightly conservative to prevent edge-on objects
+            // popping during small camera motion or float rounding.
+            dot(item.normal, bounds.center) + item.distance + projected_radius >= -0.25
+        })
+    }
+}
+
+/// A distant cluster can substitute one proxy model for its member models.
+#[derive(Clone, Debug)]
+pub struct RenderProxyGroup {
+    /// Fine representations used while the cluster is near.
+    pub members: Vec<RenderMeshHandle>,
+    /// Optional far representation. When absent, visible members are retained.
+    pub proxy: Option<RenderMeshHandle>,
+    /// Conservative bounds enclosing the members and proxy.
+    pub bounds: RenderBounds,
+    /// Camera distance at or beyond which the proxy is selected.
+    pub proxy_distance_m: f32,
+}
+
+impl RenderProxyGroup {
+    /// Whether this group should submit its proxy at the supplied camera
+    /// position. A group without a proxy always falls back to its members.
+    pub fn should_use_proxy(&self, camera_position: Vec3) -> EngineResult<bool> {
+        if !self.proxy_distance_m.is_finite() || self.proxy_distance_m < 0.0 {
+            return Err(EngineError::new(
+                "render proxy distance must be finite and non-negative",
+            ));
+        }
+        RenderBounds::new(self.bounds.center, self.bounds.half_extents)?;
+        if ![camera_position.x, camera_position.y, camera_position.z]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return Err(EngineError::new(
+                "render proxy camera position must be finite",
+            ));
+        }
+        select_proxy_for_distance(
+            camera_position.distance(self.bounds.center),
+            self.proxy_distance_m,
+            self.proxy.is_some(),
+        )
+    }
+}
+
+/// Select a distant proxy only when one exists and its distance threshold is
+/// reached. Missing proxy data returns `false`, preserving member rendering.
+pub fn select_proxy_for_distance(
+    camera_distance_m: f32,
+    proxy_distance_m: f32,
+    has_proxy: bool,
+) -> EngineResult<bool> {
+    if !camera_distance_m.is_finite()
+        || camera_distance_m < 0.0
+        || !proxy_distance_m.is_finite()
+        || proxy_distance_m < 0.0
+    {
+        return Err(EngineError::new(
+            "proxy selection distances must be finite and non-negative",
+        ));
+    }
+    Ok(has_proxy && camera_distance_m >= proxy_distance_m)
+}
+
+/// Counts from the most recent renderer submission after culling and proxy
+/// selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderStats {
+    /// Models or frame meshes actually submitted for drawing.
+    pub visible_objects: usize,
+    /// Fine objects rejected by the view frustum or replaced by a proxy.
+    pub culled_objects: usize,
+    /// Proxy representations submitted instead of their member objects.
+    pub proxy_objects: usize,
+}
+
+/// Borrowed inputs for one culling-aware scene submission.
+pub struct RenderSceneSubmission<'a> {
+    /// Frame-owned static meshes.
+    pub meshes: &'a [StaticMesh],
+    /// Frame-owned debug primitives.
+    pub primitives: &'a [RenderPrimitive],
+    /// Uploaded models not managed by a proxy group.
+    pub uploaded_models: &'a [RenderMeshHandle],
+    /// Optional member/proxy substitutions for distant clusters.
+    pub proxy_groups: &'a [RenderProxyGroup],
+    /// 2D diagnostic lines drawn after the 3D pass.
+    pub overlay: &'a [String],
+}
+
 struct UploadedRenderMesh {
     model: RaylibModel,
     translation: Vec3,
     scale: Vec3,
     color: Rgba8,
+    bounds: Option<RenderBounds>,
 }
 
 /// Small set of engine-owned debug primitives for the renderer bootstrap.
@@ -507,6 +786,7 @@ pub enum RenderPrimitive {
 pub struct Renderer {
     raylib: RaylibHandle,
     thread: RaylibThread,
+    aspect_ratio: f32,
     uploaded_meshes: BTreeMap<RenderMeshHandle, UploadedRenderMesh>,
     next_mesh_handle: u64,
 }
@@ -541,6 +821,7 @@ impl Renderer {
         Ok(Self {
             raylib,
             thread,
+            aspect_ratio: width as f32 / height as f32,
             uploaded_meshes: BTreeMap::new(),
             next_mesh_handle: 1,
         })
@@ -555,6 +836,32 @@ impl Renderer {
         scale: Vec3,
         color: Rgba8,
     ) -> EngineResult<RenderMeshHandle> {
+        self.upload_cell_model_inner(source_path, translation, scale, color, None)
+    }
+
+    /// Load and upload a model with world-space bounds for frustum culling.
+    pub fn upload_cell_model_with_bounds(
+        &mut self,
+        source_path: &str,
+        translation: Vec3,
+        scale: Vec3,
+        color: Rgba8,
+        bounds: RenderBounds,
+    ) -> EngineResult<RenderMeshHandle> {
+        self.upload_cell_model_inner(source_path, translation, scale, color, Some(bounds))
+    }
+
+    fn upload_cell_model_inner(
+        &mut self,
+        source_path: &str,
+        translation: Vec3,
+        scale: Vec3,
+        color: Rgba8,
+        bounds: Option<RenderBounds>,
+    ) -> EngineResult<RenderMeshHandle> {
+        if let Some(bounds) = bounds {
+            RenderBounds::new(bounds.center, bounds.half_extents)?;
+        }
         if source_path.trim().is_empty()
             || ![
                 translation.x,
@@ -594,6 +901,7 @@ impl Renderer {
                 translation,
                 scale,
                 color,
+                bounds,
             },
         );
         Ok(handle)
@@ -639,6 +947,18 @@ impl Renderer {
             },
             zoom_delta: self.raylib.get_mouse_wheel_move(),
         }
+    }
+
+    /// Read a pressed key edge for the bootstrap's clock controls.
+    #[must_use]
+    pub fn key_pressed(&self, key: RenderKey) -> bool {
+        use raylib::consts::KeyboardKey;
+        let key = match key {
+            RenderKey::Pause => KeyboardKey::KEY_P,
+            RenderKey::Faster => KeyboardKey::KEY_EQUAL,
+            RenderKey::Slower => KeyboardKey::KEY_MINUS,
+        };
+        self.raylib.is_key_pressed(key)
     }
 
     /// Begins and ends one frame, submitting the camera and engine primitives.
@@ -689,8 +1009,76 @@ impl Renderer {
         uploaded_cells: &[RenderMeshHandle],
         overlay: &[String],
     ) -> EngineResult<()> {
+        self.render_culled_scene(
+            camera,
+            background,
+            RenderSceneSubmission {
+                meshes,
+                primitives,
+                uploaded_models: uploaded_cells,
+                proxy_groups: &[],
+                overlay,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Cull frame meshes and uploaded models against the camera frustum,
+    /// substitute configured far proxies, then render and return draw counts.
+    pub fn render_culled_scene(
+        &mut self,
+        camera: Camera3D,
+        background: Rgba8,
+        submission: RenderSceneSubmission<'_>,
+    ) -> EngineResult<RenderStats> {
+        self.render_culled_scene_inner(camera, background, submission, None)
+    }
+
+    /// Cull and submit a scene with world-time-driven sky and material tint.
+    pub fn render_culled_scene_with_lighting(
+        &mut self,
+        camera: Camera3D,
+        background: Rgba8,
+        submission: RenderSceneSubmission<'_>,
+        lighting: DayNightLighting,
+    ) -> EngineResult<RenderStats> {
+        self.render_culled_scene_inner(camera, background, submission, Some(lighting))
+    }
+
+    fn render_culled_scene_inner(
+        &mut self,
+        camera: Camera3D,
+        background: Rgba8,
+        submission: RenderSceneSubmission<'_>,
+        lighting: Option<DayNightLighting>,
+    ) -> EngineResult<RenderStats> {
+        let RenderSceneSubmission {
+            meshes,
+            primitives,
+            uploaded_models,
+            proxy_groups,
+            overlay,
+        } = submission;
         validate_render_scene(meshes, primitives)?;
-        for handle in uploaded_cells {
+        let frustum = CameraFrustum::new(camera, self.aspect_ratio, 0.1, 1000.0)?;
+        let mut grouped_handles = BTreeSet::new();
+        for group in proxy_groups {
+            if group.members.is_empty() && group.proxy.is_none() {
+                return Err(EngineError::new(
+                    "render proxy group requires member models or a proxy model",
+                ));
+            }
+            group.should_use_proxy(camera.position)?;
+            for handle in group.members.iter().chain(group.proxy.iter()) {
+                if !grouped_handles.insert(*handle) {
+                    return Err(EngineError::new(format!(
+                        "renderer mesh handle {} appears in more than one proxy group",
+                        handle.0
+                    )));
+                }
+            }
+        }
+        for handle in uploaded_models.iter().chain(grouped_handles.iter()) {
             if !self.uploaded_meshes.contains_key(handle) {
                 return Err(EngineError::new(format!(
                     "renderer mesh handle {} is not loaded",
@@ -698,11 +1086,73 @@ impl Renderer {
                 )));
             }
         }
+
+        let mut stats = RenderStats::default();
+        let mut visible_meshes = Vec::with_capacity(meshes.len());
+        for mesh in meshes {
+            if frustum.intersects(bounds_for_static_mesh(*mesh)?) {
+                visible_meshes.push(*mesh);
+                stats.visible_objects += 1;
+            } else {
+                stats.culled_objects += 1;
+            }
+        }
+
+        let mut visible_handles = Vec::with_capacity(uploaded_models.len());
+        for group in proxy_groups {
+            if !frustum.intersects(group.bounds) {
+                stats.culled_objects += group.members.len();
+                continue;
+            }
+            let use_proxy = group.should_use_proxy(camera.position)?;
+            if use_proxy {
+                if let Some(proxy) = group.proxy {
+                    visible_handles.push(proxy);
+                    stats.visible_objects += 1;
+                    stats.culled_objects += group.members.len();
+                    stats.proxy_objects += 1;
+                }
+            } else {
+                for handle in &group.members {
+                    let uploaded = &self.uploaded_meshes[handle];
+                    if uploaded
+                        .bounds
+                        .is_none_or(|bounds| frustum.intersects(bounds))
+                    {
+                        visible_handles.push(*handle);
+                        stats.visible_objects += 1;
+                    } else {
+                        stats.culled_objects += 1;
+                    }
+                }
+            }
+        }
+
+        for handle in uploaded_models {
+            if grouped_handles.contains(handle) {
+                continue;
+            }
+            let uploaded = &self.uploaded_meshes[handle];
+            if uploaded
+                .bounds
+                .is_none_or(|bounds| frustum.intersects(bounds))
+            {
+                visible_handles.push(*handle);
+                stats.visible_objects += 1;
+            } else {
+                stats.culled_objects += 1;
+            }
+        }
+
         let mut drawing = self.raylib.begin_drawing(&self.thread);
-        drawing.clear_background(background.to_raylib());
+        drawing.clear_background(
+            lighting
+                .map_or(background, |state| state.sky_color)
+                .to_raylib(),
+        );
         let uploaded_meshes = &self.uploaded_meshes;
         drawing.draw_mode3D(camera.to_raylib(), |mut scene| {
-            for handle in uploaded_cells {
+            for handle in &visible_handles {
                 if let Some(uploaded) = uploaded_meshes.get(handle) {
                     scene.draw_model_ex(
                         &uploaded.model,
@@ -710,11 +1160,15 @@ impl Renderer {
                         Vector3::Y,
                         0.0,
                         uploaded.scale.to_raylib(),
-                        uploaded.color.to_raylib(),
+                        lighting
+                            .map_or(uploaded.color, |state| {
+                                apply_lighting(uploaded.color, state)
+                            })
+                            .to_raylib(),
                     );
                 }
             }
-            for instance in meshes {
+            for instance in &visible_meshes {
                 match instance.mesh.geometry {
                     MeshGeometry::Box { size } => scene.draw_cube_v(
                         instance.transform.translation.to_raylib(),
@@ -724,7 +1178,11 @@ impl Renderer {
                             size.z * instance.transform.scale.z,
                         )
                         .to_raylib(),
-                        instance.material.color.to_raylib(),
+                        lighting
+                            .map_or(instance.material.color, |state| {
+                                apply_lighting(instance.material.color, state)
+                            })
+                            .to_raylib(),
                     ),
                     MeshGeometry::GroundPlane { size_x, size_z } => scene.draw_plane(
                         instance.transform.translation.to_raylib(),
@@ -732,7 +1190,11 @@ impl Renderer {
                             size_x * instance.transform.scale.x,
                             size_z * instance.transform.scale.z,
                         ),
-                        instance.material.color.to_raylib(),
+                        lighting
+                            .map_or(instance.material.color, |state| {
+                                apply_lighting(instance.material.color, state)
+                            })
+                            .to_raylib(),
                     ),
                 }
             }
@@ -778,8 +1240,76 @@ impl Renderer {
             let y = 12 + i32::try_from(line).unwrap_or(i32::MAX / 20) * 20;
             drawing.draw_text(text, 12, y, 18, Color::new(25, 30, 38, 240));
         }
-        Ok(())
+        Ok(stats)
     }
+}
+
+fn bounds_for_static_mesh(mesh: StaticMesh) -> EngineResult<RenderBounds> {
+    let half_extents = match mesh.mesh.geometry {
+        MeshGeometry::Box { size } => Vec3::new(
+            size.x * mesh.transform.scale.x * 0.5,
+            size.y * mesh.transform.scale.y * 0.5,
+            size.z * mesh.transform.scale.z * 0.5,
+        ),
+        MeshGeometry::GroundPlane { size_x, size_z } => Vec3::new(
+            size_x * mesh.transform.scale.x * 0.5,
+            0.05 * mesh.transform.scale.y,
+            size_z * mesh.transform.scale.z * 0.5,
+        ),
+    };
+    RenderBounds::new(mesh.transform.translation, half_extents)
+}
+
+fn plane(normal: Vec3, point: Vec3, offset: f32) -> EngineResult<FrustumPlane> {
+    if !offset.is_finite() {
+        return Err(EngineError::new("camera frustum plane is not finite"));
+    }
+    Ok(FrustumPlane {
+        normal,
+        distance: -dot(normal, point) + offset,
+    })
+}
+
+fn normalize(value: Vec3) -> EngineResult<Vec3> {
+    let magnitude = length(value);
+    if !magnitude.is_finite() || magnitude <= f32::EPSILON {
+        return Err(EngineError::new(
+            "camera frustum basis contains a degenerate vector",
+        ));
+    }
+    Ok(scale(value, 1.0 / magnitude))
+}
+
+fn length(value: Vec3) -> f32 {
+    (value
+        .x
+        .mul_add(value.x, value.y.mul_add(value.y, value.z * value.z)))
+    .sqrt()
+}
+
+fn dot(left: Vec3, right: Vec3) -> f32 {
+    left.x
+        .mul_add(right.x, left.y.mul_add(right.y, left.z * right.z))
+}
+
+fn cross(left: Vec3, right: Vec3) -> Vec3 {
+    Vec3::new(
+        left.y * right.z - left.z * right.y,
+        left.z * right.x - left.x * right.z,
+        left.x * right.y - left.y * right.x,
+    )
+}
+
+fn add(left: Vec3, right: Vec3) -> Vec3 {
+    Vec3::new(left.x + right.x, left.y + right.y, left.z + right.z)
+}
+
+fn subtract(left: Vec3, right: Vec3) -> Vec3 {
+    Vec3::new(left.x - right.x, left.y - right.y, left.z - right.z)
+}
+
+fn scale(value: Vec3, amount: f32) -> Vec3 {
+    Vec3::new(value.x * amount, value.y * amount, value.z * amount)
 }
 
 /// Validate engine-owned scene descriptions before passing them to the backend.

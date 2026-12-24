@@ -1,7 +1,8 @@
 use engine_renderer::{
-    Camera3D, CameraController, CameraInput, LodRepresentation, LodSelector, MaterialDescription,
-    MeshDescription, MeshGeometry, MeshLodConfig, RenderPrimitive, RenderTransform, RendererConfig,
-    Rgba8, StaticMesh, Vec3, validate_render_scene,
+    Camera3D, CameraController, CameraFrustum, CameraInput, LodRepresentation, LodSelector,
+    MaterialDescription, MeshDescription, MeshGeometry, MeshLodConfig, RenderBounds,
+    RenderPrimitive, RenderTransform, RendererConfig, Rgba8, StaticMesh, Vec3,
+    select_proxy_for_distance, validate_render_scene,
 };
 
 #[test]
@@ -143,6 +144,29 @@ fn lod_config_rejects_missing_references_and_invalid_thresholds() {
 }
 
 #[test]
+fn camera_frustum_intersects_visible_bounds_and_rejects_outside_bounds() {
+    let camera =
+        Camera3D::perspective(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::UP, 90.0).unwrap();
+    let frustum = CameraFrustum::new(camera, 1.0, 1.0, 10.0).unwrap();
+    let bounds = |center| RenderBounds::new(center, Vec3::new(0.5, 0.5, 0.5)).unwrap();
+
+    assert!(frustum.intersects(bounds(Vec3::new(0.0, 0.0, 5.0))));
+    assert!(frustum.intersects(bounds(Vec3::new(4.8, 0.0, 5.0))));
+    assert!(frustum.intersects(bounds(Vec3::new(5.1, 0.0, 5.0))));
+    assert!(!frustum.intersects(bounds(Vec3::new(8.0, 0.0, 5.0))));
+    assert!(!frustum.intersects(bounds(Vec3::new(0.0, 0.0, -2.0))));
+    assert!(!frustum.intersects(bounds(Vec3::new(0.0, 0.0, 11.0))));
+}
+
+#[test]
+fn distant_proxy_selection_falls_back_to_members_without_proxy_data() {
+    assert!(!select_proxy_for_distance(10.0, 20.0, true).unwrap());
+    assert!(select_proxy_for_distance(20.0, 20.0, true).unwrap());
+    assert!(!select_proxy_for_distance(40.0, 20.0, false).unwrap());
+    assert!(select_proxy_for_distance(f32::NAN, 20.0, true).is_err());
+}
+
+#[test]
 fn rejects_non_finite_camera_input_and_invalid_mesh_dimensions() {
     let mut controller = CameraController::new(Vec3::ZERO);
     assert!(
@@ -216,4 +240,24 @@ fn renderer_position_conversion_uses_the_shared_world_basis() {
     let renderer = engine_renderer::Vec3::from_world_position(world).unwrap();
     assert_eq!(renderer, Vec3::new(12.25, 4.0, -30.5));
     assert_eq!(renderer.to_world_position(), world);
+}
+
+#[test]
+fn day_night_lighting_changes_sky_ambient_and_sun_over_the_day() {
+    let night = engine_renderer::DayNightLighting::from_hour(0.0).unwrap();
+    let morning = engine_renderer::DayNightLighting::from_hour(8.0).unwrap();
+    let noon = engine_renderer::DayNightLighting::from_hour(12.0).unwrap();
+    let evening = engine_renderer::DayNightLighting::from_hour(19.0).unwrap();
+    assert_ne!(night.sky_color, noon.sky_color);
+    assert_ne!(morning.sky_color, evening.sky_color);
+    assert_ne!(night.ambient_color, noon.ambient_color);
+    assert!(noon.sun_intensity > night.sun_intensity);
+    assert_ne!(morning.sun_direction, evening.sun_direction);
+    assert!(noon.sun_direction.y > 0.99);
+    let sun_length = (noon.sun_direction.x.powi(2)
+        + noon.sun_direction.y.powi(2)
+        + noon.sun_direction.z.powi(2))
+    .sqrt();
+    assert!((sun_length - 1.0).abs() < 1.0e-5);
+    assert!(engine_renderer::DayNightLighting::from_hour(24.0).is_err());
 }

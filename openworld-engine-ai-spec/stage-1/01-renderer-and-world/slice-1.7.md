@@ -1,6 +1,6 @@
 # Slice 1.7 — World Clock and Basic Day/Night Lighting
 
-**Status:** Not started  
+**Status:** Complete
 **Stage:** Stage 1  
 **Goal:** Drive a simple sky/ambient/sun lighting approximation from in-game world time.
 
@@ -18,10 +18,10 @@
 
 ## Acceptance criteria
 
-- [ ] World time can advance, pause, and accelerate.
-- [ ] Lighting changes visibly between morning, midday, evening, and night.
-- [ ] NPC-independent tests can advance world time deterministically.
-- [ ] No expensive real-time GI system is introduced.
+- [x] World time can advance, pause, and accelerate.
+- [x] Lighting changes visibly between morning, midday, evening, and night.
+- [x] NPC-independent tests can advance world time deterministically.
+- [x] No expensive real-time GI system is introduced.
 
 ## Explicitly out of scope
 
@@ -30,3 +30,9 @@
 ## Completion record
 
 When implemented, add the actual files changed, commands/tests run, acceptance criteria results, and known limitations here. Do not mark complete based on intention alone.
+
+### Completion record
+
+- **Files:** `crates/engine_core/src/time.rs`, `crates/engine_core/README.md`, `crates/engine_core/tests/world_clock.rs`, `crates/engine_renderer/src/lib.rs`, `crates/engine_renderer/tests/renderer_api.rs`, `crates/engine_renderer/examples/bootstrap.rs`, and `crates/engine_renderer/README.md`.
+- **Verification:** `cargo test -p engine_core -p engine_renderer` (16 tests), `cargo clippy -p engine_core -p engine_renderer --all-targets`, `cargo check -p engine_renderer --example bootstrap`, `cargo fmt --all -- --check`, and `git diff --check`. The bootstrap launched with time, scale, sun direction, and intensity shown in its overlay.
+- **Limitations:** The current Raylib blockout renderer has no directional shadow-map path, so this slice applies sky and material tint and exposes sun parameters for later shadows. No real-time GI was added.

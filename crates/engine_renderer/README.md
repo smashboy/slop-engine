@@ -4,30 +4,15 @@
 
 ## Blockout scene API
 
-`StaticMesh` pairs a frame-owned `MeshDescription` (box or horizontal ground
-plane), a `RenderTransform` (translation and scale), and a neutral
-`MaterialDescription`. Pass these values to `Renderer::render_scene`; they are
-borrowed for the call. Cell models use `upload_cell_model` to load and upload
-source models on the renderer-owning thread. The returned opaque
-`RenderMeshHandle` remains active until `unload_cell_mesh` drops its Raylib
-model and GPU resources on that same thread.
+`StaticMesh` pairs a frame-owned `MeshDescription` (box or horizontal ground plane), a `RenderTransform` (translation and scale), and a neutral `MaterialDescription`. Pass these values to `Renderer::render_scene`; they are borrowed for the call. Cell models use `upload_cell_model` to load and upload source models on the renderer-owning thread. The returned opaque `RenderMeshHandle` remains active until `unload_cell_mesh` drops its Raylib model and GPU resources on that same thread.
 
-The blockout example uses `CameraController`: right mouse drag orbits, middle
-drag pans parallel to the camera view, and wheel input zooms smoothly.
-`MeshLodConfig` describes pre-authored model paths, increasing transition
-distances, and an anti-flicker hysteresis width. A per-object `LodSelector`
-keeps its current level inside the hysteresis band. The bootstrap loads a
-roofed house, a box, and a low-poly proxy, then draws only the selected handle
-and reports its level and distance in the overlay. Missing model files return
-an upload error that includes the LOD level and source path.
+The blockout example uses `CameraController`: right mouse drag orbits, middle drag pans parallel to the camera view, and wheel input zooms smoothly. `MeshLodConfig` describes pre-authored model paths, increasing transition distances, and an anti-flicker hysteresis width. A per-object `LodSelector` keeps its current level inside the hysteresis band. The bootstrap loads a roofed house and LOD variants, then draws only the selected handle and reports its level and distance in the overlay. Its distant cluster proxy uses two simplified boxes matching the center house and east tower. Missing model files return an upload error that includes the LOD level and source path.
 
-`RenderPrimitive` supports grid, RGB axes, wire bounds, and cubes. It also
-registers two sample `engine_world` cells and
-draws their bounds through renderer-neutral debug primitives. The streaming
-example prepares cell sources on a worker, uploads models on the renderer
-thread, removes distant handles, and shows state/failure diagnostics in a 2D
-overlay. The renderer validates scene dimensions and stale handles before
-issuing backend draws.
+`CameraFrustum` performs conservative six-plane tests against `RenderBounds` AABBs for frame meshes and uploaded models with explicit bounds. `render_culled_scene` returns visible, culled, and proxy submission counts. `RenderProxyGroup` substitutes one configured far model for its member models; when no proxy handle is supplied, visible members remain the fallback.
+
+`DayNightLighting::from_hour` derives sky color, ambient tint, sun direction, and sun intensity from the shared `engine_core::time::WorldClock`. The bootstrap starts at 08:00; press `P` to pause/resume, `=` to double the time scale, and `-` to halve it. Raylib's current blockout path has no directional shadow-map setup, so this slice applies sky and material tint and exposes sun values without claiming cast shadows.
+
+`RenderPrimitive` supports grid, RGB axes, wire bounds, and cubes. It also registers two sample `engine_world` cells and draws their bounds through renderer-neutral debug primitives. The streaming example prepares cell sources on a worker, uploads models on the renderer thread, removes distant handles, and shows state/failure diagnostics in a 2D overlay. The renderer validates scene dimensions and stale handles before issuing backend draws.
 
 Run the scene with:
 

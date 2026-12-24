@@ -1,26 +1,37 @@
-use engine_core::EngineResult;
+use engine_core::{
+    EngineResult,
+    time::{WorldClock, WorldClockConfig},
+};
 use engine_renderer::{
-    CameraController, LodRepresentation, LodSelector, MaterialDescription, MeshDescription,
-    MeshGeometry, MeshLodConfig, RenderMeshHandle, RenderPrimitive, RenderTransform, Renderer,
-    RendererConfig, Rgba8, StaticMesh, Vec3,
+    CameraController, DayNightLighting, LodRepresentation, LodSelector, MaterialDescription,
+    MeshDescription, MeshGeometry, MeshLodConfig, RenderBounds, RenderKey, RenderMeshHandle,
+    RenderPrimitive, RenderProxyGroup, RenderSceneSubmission, RenderStats, RenderTransform,
+    Renderer, RendererConfig, Rgba8, StaticMesh, Vec3,
 };
 use engine_runtime::CellPreparationWorker;
 use engine_world::{
     CellCoord, CellDimensions, CellRegistry, CellSourceMetadata, CellStreamState, CellStreamer,
     WorldId,
 };
+use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 struct PreparedCellModel {
     source_path: String,
     translation: Vec3,
     color: Rgba8,
+    bounds: RenderBounds,
 }
 
 fn main() -> EngineResult<()> {
     let config = RendererConfig::new("Open World Engine - Blockout Scene", 1280, 720)?;
     let mut renderer = Renderer::new(config)?;
     let mut camera = CameraController::new(Vec3::new(0.0, 0.0, 0.0));
+    let mut world_clock = WorldClock::new(WorldClockConfig {
+        real_day_length: Duration::from_secs(240),
+        start_hour: 8.0,
+    })?;
+    let mut previous_frame = Instant::now();
     let lod_object_position = Vec3::new(-8.0, 2.0, 0.0);
     let lod_config = MeshLodConfig::new(
         vec![
@@ -37,11 +48,12 @@ fn main() -> EngineResult<()> {
         .enumerate()
         .map(|(level, representation)| {
             renderer
-                .upload_cell_model(
+                .upload_cell_model_with_bounds(
                     &representation.asset_reference,
                     lod_object_position,
                     Vec3::new(1.0, 1.0, 1.0),
                     MaterialDescription::NEUTRAL.color,
+                    RenderBounds::new(lod_object_position, Vec3::new(3.0, 4.0, 3.0))?,
                 )
                 .map_err(|error| {
                     engine_core::EngineError::new(format!(
@@ -52,6 +64,14 @@ fn main() -> EngineResult<()> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut lod_selector = LodSelector::default();
+    let proxy_position = Vec3::new(11.0, 3.5, 1.0);
+    let cluster_proxy = renderer.upload_cell_model_with_bounds(
+        "assets/blockout/cluster_proxy.obj",
+        proxy_position,
+        Vec3::new(1.0, 1.0, 1.0),
+        Rgba8::new(140, 155, 170, 255),
+        RenderBounds::new(proxy_position, Vec3::new(14.0, 4.5, 5.0))?,
+    )?;
 
     let ground = StaticMesh {
         mesh: MeshDescription {
@@ -102,12 +122,24 @@ fn main() -> EngineResult<()> {
                 "cell model '{source_path}' has no face definitions"
             ));
         }
-        let (translation, color) = match source_path.as_str() {
+        let (translation, color, bounds) = match source_path.as_str() {
             "assets/blockout/center.obj" => {
-                (Vec3::new(0.0, 2.0, 0.0), MaterialDescription::NEUTRAL.color)
+                let center = Vec3::new(0.0, 2.0, 0.0);
+                (
+                    center,
+                    MaterialDescription::NEUTRAL.color,
+                    RenderBounds::new(center, Vec3::new(2.5, 2.0, 3.0))
+                        .map_err(|error| error.to_string())?,
+                )
             }
             "assets/blockout/east.obj" => {
-                (Vec3::new(23.0, 3.5, 2.0), Rgba8::new(180, 175, 160, 255))
+                let center = Vec3::new(23.0, 3.5, 2.0);
+                (
+                    center,
+                    Rgba8::new(180, 175, 160, 255),
+                    RenderBounds::new(center, Vec3::new(1.5, 3.5, 1.5))
+                        .map_err(|error| error.to_string())?,
+                )
             }
             other => return Err(format!("unsupported blockout cell source '{other}'")),
         };
@@ -115,16 +147,39 @@ fn main() -> EngineResult<()> {
             source_path: source_path.clone(),
             translation,
             color,
+            bounds,
         }])
     })?;
 
+    let mut previous_stats = RenderStats::default();
     while !renderer.should_close() {
+        let now = Instant::now();
+        world_clock.advance(now.saturating_duration_since(previous_frame));
+        previous_frame = now;
+        if renderer.key_pressed(RenderKey::Pause) {
+            world_clock.set_time_scale(if world_clock.time_scale() == 0.0 {
+                1.0
+            } else {
+                0.0
+            })?;
+        }
+        if renderer.key_pressed(RenderKey::Faster) {
+            world_clock.set_time_scale(if world_clock.time_scale() == 0.0 {
+                1.0
+            } else {
+                (world_clock.time_scale() * 2.0).min(256.0)
+            })?;
+        }
+        if renderer.key_pressed(RenderKey::Slower) {
+            world_clock.set_time_scale((world_clock.time_scale() * 0.5).max(0.0))?;
+        }
+        let lighting = DayNightLighting::from_hour(world_clock.hour())?;
         camera.update(renderer.camera_input())?;
         let camera_state = camera.camera()?;
         let lod_distance_m = camera_state.position.distance(lod_object_position);
         let selected_lod = lod_selector.select_for_distance(&lod_config, lod_distance_m)?;
         let requests =
-            streamer.update_focus(&world_cells, camera_state.target.to_world_position(), 0)?;
+            streamer.update_focus(&world_cells, camera_state.target.to_world_position(), 1)?;
         for coord in requests {
             streamer.begin_prepare(coord)?;
             let cell = world_cells.get(coord).ok_or_else(|| {
@@ -158,11 +213,12 @@ fn main() -> EngineResult<()> {
                     let mut handles = Vec::with_capacity(models.len());
                     let upload_result = models.into_iter().try_for_each(|model| {
                         renderer
-                            .upload_cell_model(
+                            .upload_cell_model_with_bounds(
                                 &model.source_path,
                                 model.translation,
                                 Vec3::new(1.0, 1.0, 1.0),
                                 model.color,
+                                model.bounds,
                             )
                             .map(|handle| handles.push(handle))
                     });
@@ -188,12 +244,18 @@ fn main() -> EngineResult<()> {
         }
 
         let meshes = [ground];
-        let mut handles = loaded_cell_meshes
+        let handles = loaded_cell_meshes
             .values()
             .flatten()
             .copied()
             .collect::<Vec<_>>();
-        handles.push(lod_handles[selected_lod]);
+        let regular_handles = [lod_handles[selected_lod]];
+        let proxy_groups = [RenderProxyGroup {
+            members: handles,
+            proxy: Some(cluster_proxy),
+            bounds: RenderBounds::new(Vec3::new(11.0, 3.5, 1.0), Vec3::new(14.0, 4.5, 5.0))?,
+            proxy_distance_m: 35.0,
+        }];
         let mut debug = vec![
             RenderPrimitive::Grid {
                 slices: 40,
@@ -215,11 +277,31 @@ fn main() -> EngineResult<()> {
             overlay.push(focus);
         }
         overlay.push("RMB orbit | MMB pan | Mouse wheel zoom".to_owned());
+        let minutes = (world_clock.hour() * 60.0).floor() as u32;
+        overlay.push(format!(
+            "World time: {:02}:{:02} | scale: {:.2}x | P pause, = faster, - slower",
+            minutes / 60,
+            minutes % 60,
+            world_clock.time_scale()
+        ));
+        overlay.push(format!(
+            "Sun intensity: {:.2} | direction: ({:.2}, {:.2}, {:.2})",
+            lighting.sun_intensity,
+            lighting.sun_direction.x,
+            lighting.sun_direction.y,
+            lighting.sun_direction.z
+        ));
         overlay.push(format!(
             "LOD object: level {}/{} at {:.1} m (thresholds: 15 / 30 m)",
             selected_lod,
             lod_config.representations().len() - 1,
             lod_distance_m
+        ));
+        overlay.push(format!(
+            "Render objects: {} visible, {} culled, {} proxy",
+            previous_stats.visible_objects,
+            previous_stats.culled_objects,
+            previous_stats.proxy_objects
         ));
         for cell in world_cells.iter() {
             let state = streamer
@@ -251,13 +333,17 @@ fn main() -> EngineResult<()> {
                 None => format!("Cell ({}, {}): {state:?}", cell.id.coord.x, cell.id.coord.z),
             });
         }
-        renderer.render_streamed_scene(
+        previous_stats = renderer.render_culled_scene_with_lighting(
             camera_state,
             Rgba8::new(190, 215, 235, 255),
-            &meshes,
-            &debug,
-            &handles,
-            &overlay,
+            RenderSceneSubmission {
+                meshes: &meshes,
+                primitives: &debug,
+                uploaded_models: &regular_handles,
+                proxy_groups: &proxy_groups,
+                overlay: &overlay,
+            },
+            lighting,
         )?;
     }
 

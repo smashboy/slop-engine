@@ -64,6 +64,80 @@ pub struct WorldTime {
     elapsed_seconds: f64,
 }
 
+/// Configuration for a repeating 24-hour in-game clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldClockConfig {
+    /// Real duration of one complete in-game day at scale 1.
+    pub real_day_length: Duration,
+    /// Initial in-game hour in `[0, 24)`.
+    pub start_hour: f64,
+}
+
+/// Deterministic time-of-day clock with pause and acceleration controls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldClock {
+    config: WorldClockConfig,
+    hour: f64,
+    time_scale: f64,
+}
+
+impl WorldClock {
+    /// Create a clock with a positive day length and valid start hour.
+    pub fn new(config: WorldClockConfig) -> EngineResult<Self> {
+        if config.real_day_length.is_zero() {
+            return Err(EngineError::new(
+                "world clock day length must be greater than zero",
+            ));
+        }
+        if !config.start_hour.is_finite() || !(0.0..24.0).contains(&config.start_hour) {
+            return Err(EngineError::new(
+                "world clock start hour must be finite and in [0, 24)",
+            ));
+        }
+        Ok(Self {
+            config,
+            hour: config.start_hour,
+            time_scale: 1.0,
+        })
+    }
+
+    /// Advance by real elapsed time, scaled into in-game hours.
+    pub fn advance(&mut self, real_delta: Duration) {
+        let hours_per_second = 24.0 / self.config.real_day_length.as_secs_f64();
+        self.hour = (self.hour + real_delta.as_secs_f64() * hours_per_second * self.time_scale)
+            .rem_euclid(24.0);
+    }
+
+    /// Set zero to pause, or a positive multiplier to accelerate time.
+    pub fn set_time_scale(&mut self, scale: f64) -> EngineResult<()> {
+        if !scale.is_finite() || !(0.0..=1_000_000.0).contains(&scale) {
+            return Err(EngineError::new(
+                "world clock time scale must be finite and in [0, 1,000,000]",
+            ));
+        }
+        self.time_scale = scale;
+        Ok(())
+    }
+
+    /// Current in-game hour in `[0, 24)`.
+    #[must_use]
+    pub const fn hour(self) -> f64 {
+        self.hour
+    }
+
+    /// Current time scale; zero means paused.
+    #[must_use]
+    pub const fn time_scale(self) -> f64 {
+        self.time_scale
+    }
+
+    /// Original clock configuration.
+    #[must_use]
+    pub const fn config(self) -> WorldClockConfig {
+        self.config
+    }
+}
+
 impl WorldTime {
     /// Advance world time by real elapsed time times `acceleration`.
     ///

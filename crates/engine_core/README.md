@@ -9,6 +9,8 @@ Backend-independent contracts shared across engine subsystems.
   duration.
 - `WorldTime` records in-game elapsed seconds advanced by real time times a
   non-negative acceleration scalar.
+- `WorldClock` tracks a repeating 24-hour day from a configured real day
+  length, with deterministic advance, pause, and time-scale controls.
 - `engine_runtime::FixedTickDriver` accumulates frame durations and emits the
   number of complete fixed steps due.
 
