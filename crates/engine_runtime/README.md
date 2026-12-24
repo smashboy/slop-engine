@@ -16,3 +16,10 @@ aggregates frame and fixed-tick durations recorded by the host into sample
 count, last, maximum, total, and average values. The current CLI does not start
 a game runtime; its `project validate` command demonstrates a measured scope,
 and `perf report` explains the host API available for frame/tick samples.
+
+`CellPreparationWorker<T>` runs one CPU-only preparation callback on a named
+background thread. It deduplicates stable cell IDs until results are collected
+and returns either prepared data or a diagnostic with the same `WorldCellId`.
+The host polls completed packets and performs renderer uploads and unloads on
+the renderer-owning thread. Dropping the worker drains queued jobs and joins
+the thread.

@@ -511,6 +511,7 @@ name = "engine_renderer"
 version = "0.1.0"
 dependencies = [
  "engine_core",
+ "engine_runtime",
  "engine_world",
  "raylib",
 ]
@@ -520,6 +521,7 @@ name = "engine_runtime"
 version = "0.1.0"
 dependencies = [
  "engine_core",
+ "engine_world",
 ]
 
 [[package]]

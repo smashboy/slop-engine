@@ -1,6 +1,6 @@
 # Slice 1.4 — World Cell Streaming
 
-**Status:** Not started  
+**Status:** Complete
 **Stage:** Stage 1  
 **Goal:** Load and unload cell content around the player/camera using a documented cell state machine.
 
@@ -19,10 +19,10 @@
 
 ## Acceptance criteria
 
-- [ ] Moving across multiple cells loads required cell content and releases distant render resources.
-- [ ] Duplicate load requests do not create duplicate content.
-- [ ] Failed loads are visible and can be retried or diagnosed.
-- [ ] Cell domain identity remains after render resources unload.
+- [x] Moving the focus across registered cells requests nearby content and releases distant renderer-owned model resources.
+- [x] Focus updates and the preparation worker deduplicate load requests by stable cell ID.
+- [x] Preparation/upload failures retain diagnostics, appear in the overlay, and can be retried while desired.
+- [x] Cell IDs and registry metadata remain after renderer resources unload.
 
 ## Explicitly out of scope
 
@@ -30,4 +30,53 @@
 
 ## Completion record
 
-When implemented, add the actual files changed, commands/tests run, acceptance criteria results, and known limitations here. Do not mark complete based on intention alone.
+### Implemented
+
+- Added `CellStreamer` with an explicit unloaded/requested/preparing/prepared/loaded/unloading/failed lifecycle, nearest-first radius requests, one-shot dispatch, failure diagnostics, retry, and unload reporting.
+- Added `CellPreparationWorker<T>` in `engine_runtime`. CPU source checks run on a named background thread, stable cell IDs are deduplicated until collection, and results return to the host for renderer-thread activation.
+- Added renderer-owned `RenderMeshHandle` resources. `upload_cell_model` loads a model on the renderer thread; `unload_cell_mesh` drops its Raylib model and GPU allocations there.
+- Updated the bootstrap scene to stream two OBJ cell models around the camera focus, submit only loaded handles, release distant handles, render cell states, and show focus, states, and failure diagnostics in a 2D overlay.
+- Added lifecycle and worker tests in separate integration test files.
+
+### Files changed
+
+- `crates/engine_world/src/lib.rs`
+- `crates/engine_world/tests/streaming.rs`
+- `crates/engine_world/README.md`
+- `crates/engine_runtime/Cargo.toml`
+- `crates/engine_runtime/src/lib.rs`
+- `crates/engine_runtime/tests/cell_preparation.rs`
+- `crates/engine_runtime/README.md`
+- `crates/engine_renderer/src/lib.rs`
+- `crates/engine_renderer/Cargo.toml`
+- `crates/engine_renderer/examples/bootstrap.rs`
+- `crates/engine_renderer/README.md`
+- `assets/blockout/center.obj`
+- `assets/blockout/east.obj`
+- This slice status record
+
+### Verification
+
+- `cargo fmt --all -- --check` — passed.
+- `cargo test -p engine_world -p engine_runtime -p engine_renderer` — passed; 25 tests passed (11 world, 8 runtime, 6 renderer).
+- `cargo clippy -p engine_world -p engine_runtime -p engine_renderer --all-targets` — passed without Clippy warnings.
+- `cargo run -p engine_renderer --example bootstrap` — passed; Raylib loaded the center OBJ and uploaded its mesh to GPU memory.
+- Manually inspected the running scene: the overlay showed the center cell loaded and the east cell unloaded, with the loaded whitebox model visible. A prior pan across the two sample cells showed the east cell loaded and center cell unloaded.
+- `git diff --check` — passed.
+
+### Acceptance criteria
+
+- [x] Moving the focus across registered cells requests nearby content and releases distant renderer-owned model resources; the streaming integration test covers the transition and the bootstrap scene submits only current handles.
+- [x] Duplicate load requests do not create duplicate content; verified for both focus dispatch and the worker queue.
+- [x] Failed loads remain visible, preserve diagnostics, and can be retried while in range.
+- [x] Stable cell identity and registry data remain available after streamed renderer resources unload.
+
+### Known limitations
+
+- The sample world uses two OBJ model sources and code-defined transforms/materials. A versioned TOML cell-content schema and source resolution belong to the map authoring slice.
+- The preparation worker is a single serial thread with no priority preemption or cancellation. Results that become distant are discarded before renderer upload.
+- The renderer currently streams static model resources only; NPC simulation and physics streaming are not included.
+
+### Recommended next slice
+
+- Slice 1.5 — Basic Mesh LOD

@@ -4,10 +4,12 @@
 //! must be created, used, and dropped on the main thread.
 
 use engine_core::{EngineError, EngineResult};
+use raylib::core::models::Model as RaylibModel;
 use raylib::prelude::{
     Camera3D as RaylibCamera3D, Color, RaylibDraw, RaylibDraw3D, RaylibMode3DExt, Vector2, Vector3,
 };
 use raylib::{RaylibHandle, RaylibThread};
+use std::collections::BTreeMap;
 
 /// Window configuration for the renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,6 +288,17 @@ pub struct StaticMesh {
     pub material: MaterialDescription,
 }
 
+/// Opaque renderer-owned resource identity for an uploaded cell mesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RenderMeshHandle(u64);
+
+struct UploadedRenderMesh {
+    model: RaylibModel,
+    translation: Vec3,
+    scale: Vec3,
+    color: Rgba8,
+}
+
 /// Small set of engine-owned debug primitives for the renderer bootstrap.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RenderPrimitive {
@@ -317,6 +330,16 @@ pub enum RenderPrimitive {
 pub struct Renderer {
     raylib: RaylibHandle,
     thread: RaylibThread,
+    uploaded_meshes: BTreeMap<RenderMeshHandle, UploadedRenderMesh>,
+    next_mesh_handle: u64,
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        // Models release GPU resources and must be dropped before Raylib's
+        // context owner. Renderer itself is created and dropped on one thread.
+        self.uploaded_meshes.clear();
+    }
 }
 
 impl Renderer {
@@ -338,7 +361,73 @@ impl Renderer {
             .size(width, height)
             .title(&config.title)
             .build();
-        Ok(Self { raylib, thread })
+        Ok(Self {
+            raylib,
+            thread,
+            uploaded_meshes: BTreeMap::new(),
+            next_mesh_handle: 1,
+        })
+    }
+
+    /// Load a cell model and upload its GPU resources on the renderer-owning
+    /// thread. Source decoding can be checked/prepared on a worker first.
+    pub fn upload_cell_model(
+        &mut self,
+        source_path: &str,
+        translation: Vec3,
+        scale: Vec3,
+        color: Rgba8,
+    ) -> EngineResult<RenderMeshHandle> {
+        if source_path.trim().is_empty()
+            || ![
+                translation.x,
+                translation.y,
+                translation.z,
+                scale.x,
+                scale.y,
+                scale.z,
+            ]
+            .iter()
+            .all(|value| value.is_finite())
+            || scale.x <= 0.0
+            || scale.y <= 0.0
+            || scale.z <= 0.0
+        {
+            return Err(EngineError::new(
+                "cell model upload requires a source path, finite translation, and positive finite scale",
+            ));
+        }
+        let model = self
+            .raylib
+            .load_model(&self.thread, source_path)
+            .map_err(|error| {
+                EngineError::new(format!(
+                    "cell model '{source_path}' GPU upload failed: {error}"
+                ))
+            })?;
+        let handle = RenderMeshHandle(self.next_mesh_handle);
+        self.next_mesh_handle = self
+            .next_mesh_handle
+            .checked_add(1)
+            .ok_or_else(|| EngineError::new("renderer mesh handle space is exhausted"))?;
+        self.uploaded_meshes.insert(
+            handle,
+            UploadedRenderMesh {
+                model,
+                translation,
+                scale,
+                color,
+            },
+        );
+        Ok(handle)
+    }
+
+    /// Release one renderer-owned cell mesh on the renderer-owning thread.
+    pub fn unload_cell_mesh(&mut self, handle: RenderMeshHandle) -> EngineResult<()> {
+        self.uploaded_meshes.remove(&handle).ok_or_else(|| {
+            EngineError::new(format!("renderer mesh handle {} is not loaded", handle.0))
+        })?;
+        Ok(())
     }
 
     /// Returns whether the user has requested that the window close.
@@ -395,10 +484,59 @@ impl Renderer {
         meshes: &[StaticMesh],
         primitives: &[RenderPrimitive],
     ) -> EngineResult<()> {
+        self.render_scene_with_overlay(camera, background, meshes, primitives, &[])
+    }
+
+    /// Submit a scene and draw a small engine-owned diagnostic overlay after
+    /// the 3D pass. Overlay strings are frame-owned and are not retained.
+    pub fn render_scene_with_overlay(
+        &mut self,
+        camera: Camera3D,
+        background: Rgba8,
+        meshes: &[StaticMesh],
+        primitives: &[RenderPrimitive],
+        overlay: &[String],
+    ) -> EngineResult<()> {
+        self.render_streamed_scene(camera, background, meshes, primitives, &[], overlay)
+    }
+
+    /// Submit frame-owned scene descriptions, retained cell resources, and a
+    /// diagnostic overlay. Retained handles remain live until explicitly
+    /// removed with [`Renderer::unload_cell_mesh`].
+    pub fn render_streamed_scene(
+        &mut self,
+        camera: Camera3D,
+        background: Rgba8,
+        meshes: &[StaticMesh],
+        primitives: &[RenderPrimitive],
+        uploaded_cells: &[RenderMeshHandle],
+        overlay: &[String],
+    ) -> EngineResult<()> {
         validate_render_scene(meshes, primitives)?;
+        for handle in uploaded_cells {
+            if !self.uploaded_meshes.contains_key(handle) {
+                return Err(EngineError::new(format!(
+                    "renderer mesh handle {} is not loaded",
+                    handle.0
+                )));
+            }
+        }
         let mut drawing = self.raylib.begin_drawing(&self.thread);
         drawing.clear_background(background.to_raylib());
+        let uploaded_meshes = &self.uploaded_meshes;
         drawing.draw_mode3D(camera.to_raylib(), |mut scene| {
+            for handle in uploaded_cells {
+                if let Some(uploaded) = uploaded_meshes.get(handle) {
+                    scene.draw_model_ex(
+                        &uploaded.model,
+                        uploaded.translation.to_raylib(),
+                        Vector3::Y,
+                        0.0,
+                        uploaded.scale.to_raylib(),
+                        uploaded.color.to_raylib(),
+                    );
+                }
+            }
             for instance in meshes {
                 match instance.mesh.geometry {
                     MeshGeometry::Box { size } => scene.draw_cube_v(
@@ -459,6 +597,10 @@ impl Renderer {
                 }
             }
         });
+        for (line, text) in overlay.iter().enumerate() {
+            let y = 12 + i32::try_from(line).unwrap_or(i32::MAX / 20) * 20;
+            drawing.draw_text(text, 12, y, 18, Color::new(25, 30, 38, 240));
+        }
         Ok(())
     }
 }

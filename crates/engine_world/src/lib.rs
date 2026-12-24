@@ -300,6 +300,268 @@ pub struct CellRegistry {
     cells: BTreeMap<CellCoord, WorldCell>,
 }
 
+/// Lifecycle state for one registered cell's transient streamed content.
+///
+/// A cell's [`WorldCellId`] lives in [`CellRegistry`] independently of this
+/// state, so unloading content never changes domain identity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CellStreamState {
+    /// No prepared or renderer-facing content is retained.
+    #[default]
+    Unloaded,
+    /// The cell is inside the desired radius and awaits preparation.
+    Requested,
+    /// A caller is preparing CPU-side cell data.
+    Preparing,
+    /// CPU-side data is ready for the renderer-owning thread.
+    Prepared,
+    /// Cell content is active in the frame submission set.
+    Loaded,
+    /// The cell is outside the desired radius and is being released.
+    Unloading,
+    /// Preparation or activation failed; a diagnostic is retained for retry.
+    Failed,
+}
+
+/// Read-only lifecycle and priority information for a registered cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellStreamStatus {
+    /// Current lifecycle state.
+    pub state: CellStreamState,
+    /// Squared grid distance from the latest focus cell, when in range.
+    pub distance_squared: Option<u128>,
+    /// Most recent failure, retained until a retry begins.
+    pub failure: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct StreamEntry {
+    status: CellStreamStatus,
+    desired: bool,
+    dispatch_needed: bool,
+}
+
+/// Radius-based cell request planner and lifecycle state machine.
+///
+/// This type does not load files or call the renderer. A host consumes the
+/// requested coordinates, performs CPU preparation on its worker side, then
+/// reports preparation and main-thread activation/unload results here.
+#[derive(Clone, Debug, Default)]
+pub struct CellStreamer {
+    entries: BTreeMap<CellCoord, StreamEntry>,
+    focus: Option<CellCoord>,
+    radius_cells: u32,
+}
+
+impl CellStreamer {
+    /// Recompute desired cells around `focus_position` and return deduplicated
+    /// load requests in nearest-first, stable-coordinate order.
+    pub fn update_focus(
+        &mut self,
+        registry: &CellRegistry,
+        focus_position: WorldPosition,
+        radius_cells: u32,
+    ) -> EngineResult<Vec<CellCoord>> {
+        let focus = registry.dimensions.coord_for_position(focus_position)?;
+        self.focus = Some(focus);
+        self.radius_cells = radius_cells;
+
+        for cell in registry.iter() {
+            let coord = cell.id.coord;
+            let dx = i128::from(coord.x) - i128::from(focus.x);
+            let dz = i128::from(coord.z) - i128::from(focus.z);
+            let radius = i128::from(radius_cells);
+            let desired = dx.abs() <= radius && dz.abs() <= radius;
+            let entry = self.entries.entry(coord).or_insert_with(|| StreamEntry {
+                status: CellStreamStatus {
+                    state: CellStreamState::Unloaded,
+                    distance_squared: None,
+                    failure: None,
+                },
+                desired: false,
+                dispatch_needed: false,
+            });
+            entry.desired = desired;
+            entry.status.distance_squared = desired.then(|| {
+                (dx.unsigned_abs() * dx.unsigned_abs()) + (dz.unsigned_abs() * dz.unsigned_abs())
+            });
+
+            match (desired, entry.status.state) {
+                (true, CellStreamState::Unloaded) => {
+                    entry.status.state = CellStreamState::Requested;
+                    entry.status.failure = None;
+                    entry.dispatch_needed = true;
+                }
+                (false, CellStreamState::Requested | CellStreamState::Prepared) => {
+                    entry.status.state = CellStreamState::Unloaded;
+                    entry.dispatch_needed = false;
+                }
+                (false, CellStreamState::Preparing | CellStreamState::Loaded) => {
+                    entry.status.state = CellStreamState::Unloading;
+                }
+                _ => {}
+            }
+        }
+
+        let mut requests: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|(coord, entry)| {
+                (entry.desired
+                    && entry.dispatch_needed
+                    && entry.status.state == CellStreamState::Requested)
+                    .then_some((entry.status.distance_squared.unwrap_or(u128::MAX), *coord))
+            })
+            .collect();
+        requests.sort_unstable();
+        for (_, coord) in &requests {
+            if let Some(entry) = self.entries.get_mut(coord) {
+                entry.dispatch_needed = false;
+            }
+        }
+        Ok(requests.into_iter().map(|(_, coord)| coord).collect())
+    }
+
+    /// Move one deduplicated request into CPU preparation.
+    pub fn begin_prepare(&mut self, coord: CellCoord) -> EngineResult<()> {
+        self.transition(
+            coord,
+            CellStreamState::Requested,
+            CellStreamState::Preparing,
+        )
+    }
+
+    /// Report successful CPU preparation. A cell that left the desired radius
+    /// while preparing moves directly to `Unloading` for cleanup.
+    pub fn mark_prepared(&mut self, coord: CellCoord) -> EngineResult<()> {
+        let entry = self.entry_mut(coord)?;
+        if entry.status.state != CellStreamState::Preparing {
+            return Err(invalid_stream_transition(
+                coord,
+                entry.status.state,
+                CellStreamState::Prepared,
+            ));
+        }
+        entry.status.state = if entry.desired {
+            CellStreamState::Prepared
+        } else {
+            CellStreamState::Unloading
+        };
+        Ok(())
+    }
+
+    /// Report renderer-thread activation of prepared content. If the cell
+    /// became distant before activation, it instead enters cleanup.
+    pub fn mark_loaded(&mut self, coord: CellCoord) -> EngineResult<()> {
+        let entry = self.entry_mut(coord)?;
+        if entry.status.state != CellStreamState::Prepared {
+            return Err(invalid_stream_transition(
+                coord,
+                entry.status.state,
+                CellStreamState::Loaded,
+            ));
+        }
+        entry.status.state = if entry.desired {
+            CellStreamState::Loaded
+        } else {
+            CellStreamState::Unloading
+        };
+        Ok(())
+    }
+
+    /// Report that transient CPU/render-facing content has been released.
+    pub fn mark_unloaded(&mut self, coord: CellCoord) -> EngineResult<()> {
+        self.transition(coord, CellStreamState::Unloading, CellStreamState::Unloaded)
+    }
+
+    /// Retain an actionable error and make the cell visible as failed.
+    pub fn mark_failed(&mut self, coord: CellCoord, error: impl Into<String>) -> EngineResult<()> {
+        let entry = self.entry_mut(coord)?;
+        if !matches!(
+            entry.status.state,
+            CellStreamState::Requested | CellStreamState::Preparing | CellStreamState::Prepared
+        ) {
+            return Err(invalid_stream_transition(
+                coord,
+                entry.status.state,
+                CellStreamState::Failed,
+            ));
+        }
+        entry.status.state = CellStreamState::Failed;
+        entry.status.failure = Some(error.into());
+        Ok(())
+    }
+
+    /// Retry a failed cell that is still inside the current desired radius.
+    pub fn retry(&mut self, coord: CellCoord) -> EngineResult<()> {
+        let entry = self.entry_mut(coord)?;
+        if entry.status.state != CellStreamState::Failed || !entry.desired {
+            return Err(invalid_stream_transition(
+                coord,
+                entry.status.state,
+                CellStreamState::Requested,
+            ));
+        }
+        entry.status.state = CellStreamState::Requested;
+        entry.status.failure = None;
+        entry.dispatch_needed = true;
+        Ok(())
+    }
+
+    /// Current state and diagnostics for a registered streaming coordinate.
+    #[must_use]
+    pub fn status(&self, coord: CellCoord) -> Option<&CellStreamStatus> {
+        self.entries.get(&coord).map(|entry| &entry.status)
+    }
+
+    /// Cells whose loaded content must be released by the host.
+    pub fn pending_unloads(&self) -> impl Iterator<Item = CellCoord> + '_ {
+        self.entries.iter().filter_map(|(coord, entry)| {
+            (entry.status.state == CellStreamState::Unloading).then_some(*coord)
+        })
+    }
+
+    /// Current focus cell and configured radius, for debug overlays.
+    #[must_use]
+    pub fn focus(&self) -> Option<(CellCoord, u32)> {
+        self.focus.map(|focus| (focus, self.radius_cells))
+    }
+
+    fn entry_mut(&mut self, coord: CellCoord) -> EngineResult<&mut StreamEntry> {
+        self.entries.get_mut(&coord).ok_or_else(|| {
+            EngineError::new(format!(
+                "cell ({}, {}) has no streaming state; update the focus against its registry first",
+                coord.x, coord.z
+            ))
+        })
+    }
+
+    fn transition(
+        &mut self,
+        coord: CellCoord,
+        expected: CellStreamState,
+        next: CellStreamState,
+    ) -> EngineResult<()> {
+        let entry = self.entry_mut(coord)?;
+        if entry.status.state != expected {
+            return Err(invalid_stream_transition(coord, entry.status.state, next));
+        }
+        entry.status.state = next;
+        Ok(())
+    }
+}
+
+fn invalid_stream_transition(
+    coord: CellCoord,
+    current: CellStreamState,
+    next: CellStreamState,
+) -> EngineError {
+    EngineError::new(format!(
+        "cell ({}, {}) cannot transition from {current:?} to {next:?}",
+        coord.x, coord.z
+    ))
+}
+
 impl CellRegistry {
     /// Create an empty registry with project-configured cell dimensions.
     #[must_use]

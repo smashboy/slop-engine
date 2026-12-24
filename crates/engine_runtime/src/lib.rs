@@ -2,9 +2,121 @@
 //!
 //! Runtime wiring belongs here; subsystem crates must not depend on this crate.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeSet,
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
 
 use engine_core::{EngineError, EngineResult, time::FixedTime};
+use engine_world::{CellSourceMetadata, WorldCellId};
+
+struct CellPreparationJob {
+    id: WorldCellId,
+    source: CellSourceMetadata,
+}
+
+/// Result of CPU-side preparation for a stable world cell.
+#[derive(Debug)]
+pub struct PreparedCell<T> {
+    /// Stable domain identity; independent of renderer and ECS handles.
+    pub id: WorldCellId,
+    /// Prepared data or an actionable source/preparation diagnostic.
+    pub result: Result<T, String>,
+}
+
+/// Single-worker CPU preparation queue for cell source data.
+///
+/// Preparation runs on a background thread. Callers poll completed packets and
+/// perform renderer uploads on their renderer-owning thread. Requests for an
+/// ID already queued or awaiting collection are ignored.
+pub struct CellPreparationWorker<T> {
+    jobs: Option<Sender<CellPreparationJob>>,
+    ready: Receiver<PreparedCell<T>>,
+    pending: BTreeSet<WorldCellId>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl<T: Send + 'static> CellPreparationWorker<T> {
+    /// Start a worker using the supplied CPU-only preparation operation.
+    pub fn spawn<F>(prepare: F) -> EngineResult<Self>
+    where
+        F: Fn(WorldCellId, CellSourceMetadata) -> Result<T, String> + Send + 'static,
+    {
+        let (job_sender, job_receiver) = mpsc::channel::<CellPreparationJob>();
+        let (ready_sender, ready_receiver) = mpsc::channel::<PreparedCell<T>>();
+        let worker = thread::Builder::new()
+            .name("engine-cell-preparation".to_owned())
+            .spawn(move || {
+                while let Ok(job) = job_receiver.recv() {
+                    let id = job.id;
+                    let result = prepare(id.clone(), job.source);
+                    if ready_sender.send(PreparedCell { id, result }).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| {
+                EngineError::new(format!("could not start cell preparation worker: {error}"))
+            })?;
+        Ok(Self {
+            jobs: Some(job_sender),
+            ready: ready_receiver,
+            pending: BTreeSet::new(),
+            worker: Some(worker),
+        })
+    }
+
+    /// Queue a cell once. Returns `false` when the same ID is already pending.
+    pub fn request(&mut self, id: WorldCellId, source: CellSourceMetadata) -> EngineResult<bool> {
+        if self.pending.contains(&id) {
+            return Ok(false);
+        }
+        self.jobs
+            .as_ref()
+            .ok_or_else(|| EngineError::new("cell preparation worker is shutting down"))?
+            .send(CellPreparationJob {
+                id: id.clone(),
+                source,
+            })
+            .map_err(|error| {
+                EngineError::new(format!("could not queue cell preparation: {error}"))
+            })?;
+        self.pending.insert(id);
+        Ok(true)
+    }
+
+    /// Take one completed packet without blocking. `None` means work is still
+    /// running or the queue is temporarily empty.
+    pub fn try_take_ready(&mut self) -> EngineResult<Option<PreparedCell<T>>> {
+        match self.ready.try_recv() {
+            Ok(prepared) => {
+                self.pending.remove(&prepared.id);
+                Ok(Some(prepared))
+            }
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(EngineError::new(
+                "cell preparation worker stopped before returning its result",
+            )),
+        }
+    }
+
+    /// Number of queued, running, or completed-but-uncollected requests.
+    #[must_use]
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+impl<T> Drop for CellPreparationWorker<T> {
+    fn drop(&mut self) {
+        self.jobs.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
 
 /// Converts irregular frame durations into zero or more fixed simulation ticks.
 ///

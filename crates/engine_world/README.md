@@ -22,4 +22,12 @@ references beside stable IDs. `CellBounds::debug_box` provides renderer-neutral
 center/size values for a caller to turn into debug bounds. The CLI can inspect a
 cell with `engine-cli world cell <world-id> <x> <z> <width-m> <depth-m>`.
 
+`CellStreamer` computes a square cell radius around a world focus position and
+dispatches each newly needed cell once, nearest first. Its lifecycle is
+`Unloaded → Requested → Preparing → Prepared → Loaded`; cells leaving range
+move through `Unloading → Unloaded`. Preparation failures retain a diagnostic
+in `Failed` and can be retried while the cell remains in range. The streamer
+tracks transient content only; `CellRegistry` keeps stable cell identities and
+source references after render resources unload.
+
 Origin rebasing and geospatial references are not part of the initial model.
