@@ -179,6 +179,7 @@ fn main() -> EngineResult<()> {
         if let Some(focus) = focus {
             overlay.push(focus);
         }
+        overlay.push("RMB orbit | MMB pan | Mouse wheel zoom".to_owned());
         for cell in world_cells.iter() {
             let state = streamer
                 .status(cell.id.coord)

@@ -36,6 +36,7 @@
 - Added `CellPreparationWorker<T>` in `engine_runtime`. CPU source checks run on a named background thread, stable cell IDs are deduplicated until collection, and results return to the host for renderer-thread activation.
 - Added renderer-owned `RenderMeshHandle` resources. `upload_cell_model` loads a model on the renderer thread; `unload_cell_mesh` drops its Raylib model and GPU allocations there.
 - Updated the bootstrap scene to stream two OBJ cell models around the camera focus, submit only loaded handles, release distant handles, render cell states, and show focus, states, and failure diagnostics in a 2D overlay.
+- Updated orbit-camera panning to follow camera screen-right/up directions and made wheel zoom exponential for consistent feel at different distances; the overlay lists the controls.
 - Added lifecycle and worker tests in separate integration test files.
 
 ### Files changed
@@ -58,7 +59,7 @@
 ### Verification
 
 - `cargo fmt --all -- --check` — passed.
-- `cargo test -p engine_world -p engine_runtime -p engine_renderer` — passed; 25 tests passed (11 world, 8 runtime, 6 renderer).
+- `cargo test -p engine_world -p engine_runtime -p engine_renderer` — passed; 26 tests passed (11 world, 8 runtime, 7 renderer).
 - `cargo clippy -p engine_world -p engine_runtime -p engine_renderer --all-targets` — passed without Clippy warnings.
 - `cargo run -p engine_renderer --example bootstrap` — passed; Raylib loaded the center OBJ and uploaded its mesh to GPU memory.
 - Manually inspected the running scene: the overlay showed the center cell loaded and the east cell unloaded, with the loaded whitebox model visible. A prior pan across the two sample cells showed the east cell loaded and center cell unloaded.

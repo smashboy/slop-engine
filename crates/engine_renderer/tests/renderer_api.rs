@@ -42,6 +42,22 @@ fn orbit_camera_responds_to_orbit_pan_and_zoom_input() {
 }
 
 #[test]
+fn orbit_camera_pan_tracks_the_camera_screen_plane() {
+    let mut controller = CameraController::new(Vec3::ZERO);
+    controller
+        .update(CameraInput {
+            pan_delta: (100.0, 0.0),
+            ..CameraInput::default()
+        })
+        .expect("finite input");
+    let target = controller.camera().expect("valid camera").target;
+
+    assert!(target.x < 0.0, "dragging right pans the scene to the right");
+    assert!(target.z > 0.0, "screen-right follows the orbit yaw");
+    assert_eq!(target.y, 0.0, "horizontal pan does not change elevation");
+}
+
+#[test]
 fn rejects_non_finite_camera_input_and_invalid_mesh_dimensions() {
     let mut controller = CameraController::new(Vec3::ZERO);
     assert!(

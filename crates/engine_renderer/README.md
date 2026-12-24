@@ -13,7 +13,8 @@ source models on the renderer-owning thread. The returned opaque
 model and GPU resources on that same thread.
 
 The blockout example uses `CameraController`: right mouse drag orbits, middle
-drag pans, and wheel input zooms. `RenderPrimitive` supports grid, RGB axes,
+drag pans parallel to the camera view, and wheel input zooms smoothly.
+`RenderPrimitive` supports grid, RGB axes,
 wire bounds, and cubes. It also registers two sample `engine_world` cells and
 draws their bounds through renderer-neutral debug primitives. The streaming
 example prepares cell sources on a worker, uploads models on the renderer

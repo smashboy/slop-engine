@@ -142,7 +142,8 @@ impl Camera3D {
 pub struct CameraInput {
     /// Pixel delta while the orbit button is held.
     pub orbit_delta: (f32, f32),
-    /// Pixel delta while the pan button is held.
+    /// Pixel delta while the pan button is held. Pan follows the camera's
+    /// screen-right and screen-up directions.
     pub pan_delta: (f32, f32),
     /// Wheel delta; positive values zoom in.
     pub zoom_delta: f32,
@@ -188,9 +189,14 @@ impl CameraController {
         self.yaw_radians -= input.orbit_delta.0 * 0.006;
         self.pitch_radians = (self.pitch_radians - input.orbit_delta.1 * 0.006).clamp(-1.45, 1.45);
         let pan_scale = self.distance * 0.0015;
-        self.target.x -= input.pan_delta.0 * pan_scale;
-        self.target.z += input.pan_delta.1 * pan_scale;
-        self.distance = (self.distance * (1.0 - input.zoom_delta * 0.1)).clamp(2.0, 200.0);
+        let (sin_yaw, cos_yaw) = self.yaw_radians.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch_radians.sin_cos();
+        let right = Vec3::new(cos_yaw, 0.0, -sin_yaw);
+        let up = Vec3::new(-sin_yaw * sin_pitch, cos_pitch, -cos_yaw * sin_pitch);
+        self.target.x += (-right.x * input.pan_delta.0 + up.x * input.pan_delta.1) * pan_scale;
+        self.target.y += up.y * input.pan_delta.1 * pan_scale;
+        self.target.z += (-right.z * input.pan_delta.0 + up.z * input.pan_delta.1) * pan_scale;
+        self.distance = (self.distance * (-input.zoom_delta * 0.1).exp()).clamp(2.0, 200.0);
         Ok(())
     }
 
