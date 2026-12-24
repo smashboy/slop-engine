@@ -69,7 +69,7 @@ impl Vec3 {
     }
 
     fn from_jolt_position(value: RVec3) -> Self {
-        Self::new(value.x as f32, value.y as f32, value.z as f32)
+        Self::new(value.x, value.y, value.z)
     }
 }
 

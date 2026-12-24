@@ -8,7 +8,10 @@ use engine_renderer::{
     RenderPrimitive, RenderProxyGroup, RenderSceneSubmission, RenderStats, RenderTransform,
     Renderer, RendererConfig, Rgba8, StaticMesh, Vec3,
 };
-use engine_runtime::CellPreparationWorker;
+use engine_runtime::{
+    BodyDescription, CellPreparationWorker, FrameDiagnostics, PhysicsRuntime, PhysicsVec3,
+    ShapeDescription,
+};
 use engine_world::{
     CellCoord, CellDimensions, CellRegistry, CellSourceMetadata, CellStreamState, CellStreamer,
     WorldId,
@@ -23,6 +26,13 @@ struct PreparedCellModel {
     bounds: RenderBounds,
 }
 
+#[derive(Clone, Copy)]
+struct PhysicsBox {
+    handle: engine_runtime::BodyHandle,
+    half_extents: PhysicsVec3,
+    color: Rgba8,
+}
+
 fn main() -> EngineResult<()> {
     let config = RendererConfig::new("Open World Engine - Blockout Scene", 1280, 720)?;
     let mut renderer = Renderer::new(config)?;
@@ -32,6 +42,34 @@ fn main() -> EngineResult<()> {
         start_hour: 8.0,
     })?;
     let mut previous_frame = Instant::now();
+    let mut frame_diagnostics = FrameDiagnostics::default();
+    let mut physics = PhysicsRuntime::new(Duration::from_secs_f64(1.0 / 60.0))?;
+    physics.create_body(BodyDescription::new_static(
+        ShapeDescription::Box {
+            half_extents: PhysicsVec3::new(20.0, 0.08, 20.0),
+        },
+        PhysicsVec3::new(0.0, -0.08, 0.0),
+    ))?;
+    let physics_boxes = [
+        (2.0, Rgba8::new(220, 105, 65, 255)),
+        (4.0, Rgba8::new(220, 175, 70, 255)),
+        (6.0, Rgba8::new(90, 145, 210, 255)),
+    ]
+    .into_iter()
+    .map(|(height, color)| {
+        let half_extents = PhysicsVec3::new(0.7, 0.7, 0.7);
+        physics
+            .create_body(BodyDescription::new_dynamic(
+                ShapeDescription::Box { half_extents },
+                PhysicsVec3::new(5.0, height, 2.0),
+            ))
+            .map(|handle| PhysicsBox {
+                handle,
+                half_extents,
+                color,
+            })
+    })
+    .collect::<EngineResult<Vec<_>>>()?;
     let lod_object_position = Vec3::new(-8.0, 2.0, 0.0);
     let lod_config = MeshLodConfig::new(
         vec![
@@ -154,7 +192,10 @@ fn main() -> EngineResult<()> {
     let mut previous_stats = RenderStats::default();
     while !renderer.should_close() {
         let now = Instant::now();
-        world_clock.advance(now.saturating_duration_since(previous_frame));
+        let frame_delta = now.saturating_duration_since(previous_frame);
+        frame_diagnostics.observe(frame_delta);
+        world_clock.advance(frame_delta);
+        let previous_physics_steps = physics.advance(frame_delta)?;
         previous_frame = now;
         if renderer.key_pressed(RenderKey::Pause) {
             world_clock.set_time_scale(if world_clock.time_scale() == 0.0 {
@@ -243,7 +284,32 @@ fn main() -> EngineResult<()> {
             streamer.mark_unloaded(coord)?;
         }
 
-        let meshes = [ground];
+        let mut meshes = vec![ground];
+        let mut lowest_physics_box = f32::INFINITY;
+        for body in &physics_boxes {
+            let transform = physics.transform(body.handle)?;
+            lowest_physics_box = lowest_physics_box.min(transform.position.y);
+            meshes.push(StaticMesh {
+                mesh: MeshDescription {
+                    geometry: MeshGeometry::Box {
+                        size: Vec3::new(
+                            body.half_extents.x * 2.0,
+                            body.half_extents.y * 2.0,
+                            body.half_extents.z * 2.0,
+                        ),
+                    },
+                },
+                transform: RenderTransform {
+                    translation: Vec3::new(
+                        transform.position.x,
+                        transform.position.y,
+                        transform.position.z,
+                    ),
+                    scale: Vec3::new(1.0, 1.0, 1.0),
+                },
+                material: MaterialDescription { color: body.color },
+            });
+        }
         let handles = loaded_cell_meshes
             .values()
             .flatten()
@@ -277,6 +343,11 @@ fn main() -> EngineResult<()> {
             overlay.push(focus);
         }
         overlay.push("RMB orbit | MMB pan | Mouse wheel zoom".to_owned());
+        overlay.push(format!(
+            "Frame time: {:.2} ms | FPS: {:.1}",
+            frame_diagnostics.frame_time_ms(),
+            frame_diagnostics.frames_per_second()
+        ));
         let minutes = (world_clock.hour() * 60.0).floor() as u32;
         overlay.push(format!(
             "World time: {:02}:{:02} | scale: {:.2}x | P pause, = faster, - slower",
@@ -292,16 +363,24 @@ fn main() -> EngineResult<()> {
             lighting.sun_direction.z
         ));
         overlay.push(format!(
+            "Physics: tick {} (+{} this frame) | {} dynamic boxes | lowest y {:.2} m",
+            physics.time().tick(),
+            previous_physics_steps,
+            physics_boxes.len(),
+            lowest_physics_box
+        ));
+        overlay.push(format!(
             "LOD object: level {}/{} at {:.1} m (thresholds: 15 / 30 m)",
             selected_lod,
             lod_config.representations().len() - 1,
             lod_distance_m
         ));
         overlay.push(format!(
-            "Render objects: {} visible, {} culled, {} proxy",
+            "Render: {} visible, {} culled, {} proxy, {} shadows",
             previous_stats.visible_objects,
             previous_stats.culled_objects,
-            previous_stats.proxy_objects
+            previous_stats.proxy_objects,
+            previous_stats.shadow_casters
         ));
         for cell in world_cells.iter() {
             let state = streamer

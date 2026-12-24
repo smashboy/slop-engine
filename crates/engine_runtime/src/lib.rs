@@ -12,6 +12,11 @@ use std::{
 use engine_core::{EngineError, EngineResult, time::FixedTime};
 use engine_world::{CellSourceMetadata, WorldCellId};
 
+pub use engine_physics::{
+    BodyDescription, BodyHandle, CollisionLayer, MotionType, PhysicsWorld, Rotation,
+    ShapeDescription, Transform as PhysicsTransform, Vec3 as PhysicsVec3,
+};
+
 struct CellPreparationJob {
     id: WorldCellId,
     source: CellSourceMetadata,
@@ -204,6 +209,43 @@ pub struct RuntimePerformance {
     pub fixed_ticks: TimingSummary,
 }
 
+/// Instantaneous frame time and FPS values for engine debug overlays.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameDiagnostics {
+    frame_delta: Duration,
+    frames_per_second: f64,
+}
+
+impl FrameDiagnostics {
+    /// Record the latest real frame interval. A zero interval reports zero FPS.
+    pub fn observe(&mut self, frame_delta: Duration) {
+        self.frame_delta = frame_delta;
+        self.frames_per_second = if frame_delta.is_zero() {
+            0.0
+        } else {
+            1.0 / frame_delta.as_secs_f64()
+        };
+    }
+
+    /// Most recently observed frame interval.
+    #[must_use]
+    pub const fn frame_delta(self) -> Duration {
+        self.frame_delta
+    }
+
+    /// Instantaneous frames per second from the most recent interval.
+    #[must_use]
+    pub const fn frames_per_second(self) -> f64 {
+        self.frames_per_second
+    }
+
+    /// Most recent frame interval in milliseconds.
+    #[must_use]
+    pub fn frame_time_ms(self) -> f64 {
+        self.frame_delta.as_secs_f64() * 1000.0
+    }
+}
+
 impl RuntimePerformance {
     /// Record the measured duration of one complete frame's runtime work.
     pub fn record_frame(&mut self, elapsed: Duration) {
@@ -259,5 +301,59 @@ impl FixedTickDriver {
     #[must_use]
     pub const fn remainder(&self) -> Duration {
         self.accumulator
+    }
+}
+
+/// Runtime-owned physics world advanced only in fixed simulation steps.
+pub struct PhysicsRuntime {
+    world: PhysicsWorld,
+    ticks: FixedTickDriver,
+}
+
+impl PhysicsRuntime {
+    /// Create a Jolt-backed physics runtime using the requested fixed step.
+    pub fn new(fixed_step: Duration) -> EngineResult<Self> {
+        Ok(Self {
+            world: PhysicsWorld::new()?,
+            ticks: FixedTickDriver::new(fixed_step)?,
+        })
+    }
+
+    /// Create a static or dynamic rigid body in the owned physics world.
+    pub fn create_body(&mut self, description: BodyDescription) -> EngineResult<BodyHandle> {
+        self.world.create_body(description)
+    }
+
+    /// Destroy one body in the owned physics world.
+    pub fn destroy_body(&mut self, handle: BodyHandle) -> EngineResult<()> {
+        self.world.destroy_body(handle)
+    }
+
+    /// Advance accumulated real frame time and run every due fixed physics tick.
+    /// Returns the number of completed steps.
+    pub fn advance(&mut self, frame_delta: Duration) -> EngineResult<usize> {
+        let steps = self.ticks.advance(frame_delta);
+        let step_seconds = self.ticks.step().as_secs_f32();
+        for _ in 0..steps {
+            self.world.step(step_seconds)?;
+        }
+        Ok(steps)
+    }
+
+    /// Read a body's latest physics transform for renderer/ECS synchronization.
+    pub fn transform(&self, handle: BodyHandle) -> EngineResult<PhysicsTransform> {
+        self.world.transform(handle)
+    }
+
+    /// Fixed simulation time completed by this physics runtime.
+    #[must_use]
+    pub const fn time(&self) -> FixedTime {
+        self.ticks.time()
+    }
+
+    /// Configured fixed step.
+    #[must_use]
+    pub const fn fixed_step(&self) -> Duration {
+        self.ticks.step()
     }
 }

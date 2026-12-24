@@ -8,6 +8,7 @@ Engine-owned rigid-body API backed by `oxijolt` and Jolt Physics 5.7. Jolt body 
 - Positions, lengths, and shape extents use metres.
 - Linear velocity uses metres per second; angular quantities use radians and radians per second.
 - Simulation steps receive an explicit duration in seconds. Call the adapter from the engine's fixed simulation tick.
+- `engine_runtime::PhysicsRuntime` owns this adapter and runs it from its fixed-tick accumulator for game loops.
 - The initial collision setup has `Static` and `Moving` object layers. Static geometry collides with moving bodies; moving bodies collide with both layers.
 
 ## Ownership and threading

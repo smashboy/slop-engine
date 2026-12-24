@@ -235,6 +235,18 @@ fn accepts_neutral_mesh_and_debug_blockout_scene() {
 }
 
 #[test]
+fn accepts_sphere_geometry_for_physics_visuals() {
+    let sphere = StaticMesh {
+        mesh: MeshDescription {
+            geometry: MeshGeometry::Sphere { radius: 0.5 },
+        },
+        transform: RenderTransform::IDENTITY,
+        material: MaterialDescription::NEUTRAL,
+    };
+    assert!(validate_render_scene(&[sphere], &[]).is_ok());
+}
+
+#[test]
 fn renderer_position_conversion_uses_the_shared_world_basis() {
     let world = engine_core::spatial::WorldPosition::new(12.25, 4.0, -30.5);
     let renderer = engine_renderer::Vec3::from_world_position(world).unwrap();
@@ -260,4 +272,21 @@ fn day_night_lighting_changes_sky_ambient_and_sun_over_the_day() {
     .sqrt();
     assert!((sun_length - 1.0).abs() < 1.0e-5);
     assert!(engine_renderer::DayNightLighting::from_hour(24.0).is_err());
+}
+
+#[test]
+fn projected_shadow_bounds_extend_away_from_sun_and_skip_night() {
+    let bounds = RenderBounds::new(Vec3::ZERO, Vec3::new(1.0, 2.0, 1.0)).unwrap();
+    let morning = engine_renderer::DayNightLighting::from_hour(9.0).unwrap();
+    let polygon = engine_renderer::project_shadow_bounds(bounds, 0.0, morning).unwrap();
+    assert!(polygon.len() >= 4);
+    assert!(polygon.iter().all(|point| (point.y - 0.025).abs() < 1.0e-6));
+    assert!(polygon.iter().any(|point| point.x > 1.9));
+
+    let night = engine_renderer::DayNightLighting::from_hour(0.0).unwrap();
+    assert!(
+        engine_renderer::project_shadow_bounds(bounds, 0.0, night)
+            .unwrap()
+            .is_empty()
+    );
 }

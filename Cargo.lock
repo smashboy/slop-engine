@@ -521,6 +521,7 @@ name = "engine_runtime"
 version = "0.1.0"
 dependencies = [
  "engine_core",
+ "engine_physics",
  "engine_world",
 ]
 

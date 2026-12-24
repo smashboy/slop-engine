@@ -316,6 +316,8 @@ fn apply_lighting(color: Rgba8, lighting: DayNightLighting) -> Rgba8 {
 pub enum MeshGeometry {
     /// Axis-aligned box described by its local-space dimensions.
     Box { size: Vec3 },
+    /// Sphere described by its radius in metres.
+    Sphere { radius: f32 },
     /// Horizontal XZ plane described by its width and depth.
     GroundPlane { size_x: f32, size_z: f32 },
 }
@@ -731,6 +733,93 @@ pub struct RenderStats {
     pub culled_objects: usize,
     /// Proxy representations submitted instead of their member objects.
     pub proxy_objects: usize,
+    /// Visible bounds projected onto the ground as simple directional shadows.
+    pub shadow_casters: usize,
+}
+
+/// Project a conservative AABB silhouette onto a horizontal ground plane.
+///
+/// The returned polygon is a flat, convex approximation. It does not perform
+/// per-triangle occlusion or self-shadowing. An empty polygon means the object
+/// is below the ground plane or the sun is below the horizon.
+pub fn project_shadow_bounds(
+    bounds: RenderBounds,
+    ground_y: f32,
+    lighting: DayNightLighting,
+) -> EngineResult<Vec<Vec3>> {
+    RenderBounds::new(bounds.center, bounds.half_extents)?;
+    if !ground_y.is_finite() {
+        return Err(EngineError::new("shadow ground height must be finite"));
+    }
+    if ![
+        lighting.sun_direction.x,
+        lighting.sun_direction.y,
+        lighting.sun_direction.z,
+        lighting.sun_intensity,
+    ]
+    .iter()
+    .all(|value| value.is_finite())
+    {
+        return Err(EngineError::new("shadow lighting values must be finite"));
+    }
+    let sun_y = lighting.sun_direction.y;
+    let top_y = bounds.center.y + bounds.half_extents.y;
+    let height = top_y - ground_y;
+    if sun_y <= 0.05 || height <= 0.0 || lighting.sun_intensity <= 0.05 {
+        return Ok(Vec::new());
+    }
+    let ray_distance = (height / sun_y).min(24.0);
+    let shift_x = -lighting.sun_direction.x * ray_distance;
+    let shift_z = -lighting.sun_direction.z * ray_distance;
+    let y = ground_y + 0.025;
+    let mut points = Vec::with_capacity(8);
+    for x_sign in [-1.0, 1.0] {
+        for z_sign in [-1.0, 1.0] {
+            let x = bounds.center.x + x_sign * bounds.half_extents.x;
+            let z = bounds.center.z + z_sign * bounds.half_extents.z;
+            points.push((x, z));
+            points.push((x + shift_x, z + shift_z));
+        }
+    }
+    let hull = convex_hull_xz(points);
+    Ok(hull.into_iter().map(|(x, z)| Vec3::new(x, y, z)).collect())
+}
+
+fn convex_hull_xz(mut points: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    points.sort_by(|left, right| {
+        left.0
+            .total_cmp(&right.0)
+            .then_with(|| left.1.total_cmp(&right.1))
+    });
+    points.dedup_by(|left, right| left.0 == right.0 && left.1 == right.1);
+    if points.len() <= 2 {
+        return points;
+    }
+    let cross = |origin: (f32, f32), a: (f32, f32), b: (f32, f32)| {
+        (a.0 - origin.0) * (b.1 - origin.1) - (a.1 - origin.1) * (b.0 - origin.0)
+    };
+    let mut lower = Vec::new();
+    for point in points.iter().copied() {
+        while lower.len() >= 2
+            && cross(lower[lower.len() - 2], lower[lower.len() - 1], point) <= 0.0
+        {
+            lower.pop();
+        }
+        lower.push(point);
+    }
+    let mut upper = Vec::new();
+    for point in points.iter().rev().copied() {
+        while upper.len() >= 2
+            && cross(upper[upper.len() - 2], upper[upper.len() - 1], point) <= 0.0
+        {
+            upper.pop();
+        }
+        upper.push(point);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
 }
 
 /// Borrowed inputs for one culling-aware scene submission.
@@ -1144,6 +1233,51 @@ impl Renderer {
             }
         }
 
+        let ground_levels = visible_meshes
+            .iter()
+            .filter_map(|mesh| {
+                matches!(mesh.mesh.geometry, MeshGeometry::GroundPlane { .. })
+                    .then_some(mesh.transform.translation.y)
+            })
+            .collect::<Vec<_>>();
+        let shadow_polygons = match lighting {
+            Some(lighting) if !ground_levels.is_empty() => {
+                let mut casters = Vec::new();
+                for mesh in &visible_meshes {
+                    if matches!(
+                        mesh.mesh.geometry,
+                        MeshGeometry::Box { .. } | MeshGeometry::Sphere { .. }
+                    ) {
+                        casters.push(bounds_for_static_mesh(*mesh)?);
+                    }
+                }
+                for handle in &visible_handles {
+                    if let Some(bounds) = self.uploaded_meshes[handle].bounds {
+                        casters.push(bounds);
+                    }
+                }
+                let polygons = casters
+                    .into_iter()
+                    .filter_map(|bounds| {
+                        let object_bottom = bounds.center.y - bounds.half_extents.y;
+                        ground_levels
+                            .iter()
+                            .copied()
+                            .filter(|ground_y| *ground_y <= object_bottom + 0.03)
+                            .max_by(f32::total_cmp)
+                            .map(|ground_y| (bounds, ground_y))
+                    })
+                    .map(|(bounds, ground_y)| project_shadow_bounds(bounds, ground_y, lighting))
+                    .collect::<EngineResult<Vec<_>>>()?
+                    .into_iter()
+                    .filter(|polygon| polygon.len() >= 3)
+                    .collect::<Vec<_>>();
+                stats.shadow_casters = polygons.len();
+                polygons
+            }
+            _ => Vec::new(),
+        };
+
         let mut drawing = self.raylib.begin_drawing(&self.thread);
         drawing.clear_background(
             lighting
@@ -1152,6 +1286,33 @@ impl Renderer {
         );
         let uploaded_meshes = &self.uploaded_meshes;
         drawing.draw_mode3D(camera.to_raylib(), |mut scene| {
+            for instance in &visible_meshes {
+                if let MeshGeometry::GroundPlane { size_x, size_z } = instance.mesh.geometry {
+                    scene.draw_plane(
+                        instance.transform.translation.to_raylib(),
+                        Vector2::new(
+                            size_x * instance.transform.scale.x,
+                            size_z * instance.transform.scale.z,
+                        ),
+                        lighting
+                            .map_or(instance.material.color, |state| {
+                                apply_lighting(instance.material.color, state)
+                            })
+                            .to_raylib(),
+                    );
+                }
+            }
+            let shadow_color = Color::new(16, 19, 28, 92);
+            for polygon in &shadow_polygons {
+                for index in 1..polygon.len() - 1 {
+                    scene.draw_triangle3D(
+                        polygon[0].to_raylib(),
+                        polygon[index + 1].to_raylib(),
+                        polygon[index].to_raylib(),
+                        shadow_color,
+                    );
+                }
+            }
             for handle in &visible_handles {
                 if let Some(uploaded) = uploaded_meshes.get(handle) {
                     scene.draw_model_ex(
@@ -1169,8 +1330,8 @@ impl Renderer {
                 }
             }
             for instance in &visible_meshes {
-                match instance.mesh.geometry {
-                    MeshGeometry::Box { size } => scene.draw_cube_v(
+                if let MeshGeometry::Box { size } = instance.mesh.geometry {
+                    scene.draw_cube_v(
                         instance.transform.translation.to_raylib(),
                         Vec3::new(
                             size.x * instance.transform.scale.x,
@@ -1183,19 +1344,17 @@ impl Renderer {
                                 apply_lighting(instance.material.color, state)
                             })
                             .to_raylib(),
-                    ),
-                    MeshGeometry::GroundPlane { size_x, size_z } => scene.draw_plane(
+                    );
+                } else if let MeshGeometry::Sphere { radius } = instance.mesh.geometry {
+                    scene.draw_sphere(
                         instance.transform.translation.to_raylib(),
-                        Vector2::new(
-                            size_x * instance.transform.scale.x,
-                            size_z * instance.transform.scale.z,
-                        ),
+                        radius * instance.transform.scale.x,
                         lighting
                             .map_or(instance.material.color, |state| {
                                 apply_lighting(instance.material.color, state)
                             })
                             .to_raylib(),
-                    ),
+                    );
                 }
             }
             for primitive in primitives {
@@ -1250,6 +1409,11 @@ fn bounds_for_static_mesh(mesh: StaticMesh) -> EngineResult<RenderBounds> {
             size.x * mesh.transform.scale.x * 0.5,
             size.y * mesh.transform.scale.y * 0.5,
             size.z * mesh.transform.scale.z * 0.5,
+        ),
+        MeshGeometry::Sphere { radius } => Vec3::new(
+            radius * mesh.transform.scale.x,
+            radius * mesh.transform.scale.y,
+            radius * mesh.transform.scale.z,
         ),
         MeshGeometry::GroundPlane { size_x, size_z } => Vec3::new(
             size_x * mesh.transform.scale.x * 0.5,
@@ -1341,6 +1505,7 @@ pub fn validate_render_scene(
                     && size.y > 0.0
                     && size.z > 0.0
             }
+            MeshGeometry::Sphere { radius } => radius.is_finite() && radius > 0.0,
             MeshGeometry::GroundPlane { size_x, size_z } => {
                 size_x.is_finite() && size_z.is_finite() && size_x > 0.0 && size_z > 0.0
             }
