@@ -1,8 +1,0 @@
-{
-  "providers": {
-    "renderer": "mock_renderer"
-  },
-  "requirements": {
-    "renderer": ["mesh_rendering", "instancing", "provider.mock_renderer.debug_lines"]
-  }
-}
