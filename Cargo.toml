@@ -4,6 +4,7 @@ members = [
     "crates/engine_core",
     "crates/engine_ecs",
     "crates/engine_assets",
+    "crates/engine_world",
     "crates/engine_physics",
     "crates/engine_renderer",
     "crates/engine_runtime",

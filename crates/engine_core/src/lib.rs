@@ -5,6 +5,7 @@
 
 pub mod error;
 pub mod event;
+pub mod spatial;
 pub mod time;
 
 pub use error::{EngineError, EngineResult};

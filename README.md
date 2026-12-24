@@ -6,6 +6,7 @@ Focused Rust engine for single-player, third-person open-world RPGs. Product and
 
 - `engine_core`: backend-independent foundational contracts.
 - `engine_assets`: source project manifest loading and stable content identity.
+- `engine_world`: backend-independent world identity, coordinates, bounds, and cell coordinates; depends on core.
 - `engine_ecs`: standalone ECS and scheduling integration; may use core contracts as they are introduced.
 - `engine_renderer`: engine-owned rendering boundary; depends on core.
 - `engine_physics`: engine-owned Jolt physics boundary; depends on core.

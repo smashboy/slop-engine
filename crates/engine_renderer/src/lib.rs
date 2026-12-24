@@ -54,6 +54,20 @@ impl Vec3 {
         Self { x, y, z }
     }
 
+    /// Convert a domain world position in metres to renderer coordinates.
+    pub fn from_world_position(
+        position: engine_core::spatial::WorldPosition,
+    ) -> EngineResult<Self> {
+        let [x, y, z] = position.to_f32_meters()?;
+        Ok(Self::new(x, y, z))
+    }
+
+    /// Convert renderer coordinates back to domain world metres.
+    #[must_use]
+    pub fn to_world_position(self) -> engine_core::spatial::WorldPosition {
+        engine_core::spatial::WorldPosition::from_f32_meters(self.x, self.y, self.z)
+    }
+
     fn to_raylib(self) -> Vector3 {
         Vector3::new(self.x, self.y, self.z)
     }

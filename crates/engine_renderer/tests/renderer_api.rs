@@ -108,3 +108,11 @@ fn accepts_neutral_mesh_and_debug_blockout_scene() {
     ];
     assert!(validate_render_scene(&[box_mesh, plane], &debug).is_ok());
 }
+
+#[test]
+fn renderer_position_conversion_uses_the_shared_world_basis() {
+    let world = engine_core::spatial::WorldPosition::new(12.25, 4.0, -30.5);
+    let renderer = engine_renderer::Vec3::from_world_position(world).unwrap();
+    assert_eq!(renderer, Vec3::new(12.25, 4.0, -30.5));
+    assert_eq!(renderer.to_world_position(), world);
+}

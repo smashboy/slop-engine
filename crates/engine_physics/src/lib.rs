@@ -42,6 +42,20 @@ impl Vec3 {
         Self { x, y, z }
     }
 
+    /// Convert a domain world position in metres to physics coordinates.
+    pub fn from_world_position(
+        position: engine_core::spatial::WorldPosition,
+    ) -> EngineResult<Self> {
+        let [x, y, z] = position.to_f32_meters()?;
+        Ok(Self::new(x, y, z))
+    }
+
+    /// Convert physics coordinates back to domain world metres.
+    #[must_use]
+    pub fn to_world_position(self) -> engine_core::spatial::WorldPosition {
+        engine_core::spatial::WorldPosition::from_f32_meters(self.x, self.y, self.z)
+    }
+
     fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
@@ -76,6 +90,19 @@ impl Rotation {
         Self { x, y, z, w }
     }
 
+    /// Convert the domain's Y-yaw rotation to a physics unit quaternion.
+    pub fn from_world_rotation(
+        rotation: engine_core::spatial::WorldRotation,
+    ) -> EngineResult<Self> {
+        let [x, y, z, w] = rotation.to_quaternion_xyzw()?;
+        Ok(Self::new(x, y, z, w))
+    }
+
+    /// Read the Y-yaw component of a physics quaternion into domain space.
+    pub fn to_world_rotation(self) -> EngineResult<engine_core::spatial::WorldRotation> {
+        engine_core::spatial::WorldRotation::from_quaternion_xyzw([self.x, self.y, self.z, self.w])
+    }
+
     fn is_valid(self) -> bool {
         let is_finite =
             self.x.is_finite() && self.y.is_finite() && self.z.is_finite() && self.w.is_finite();
@@ -97,6 +124,26 @@ impl Rotation {
 pub struct Transform {
     pub position: Vec3,
     pub rotation: Rotation,
+}
+
+impl Transform {
+    /// Convert a backend-independent world transform into physics coordinates.
+    pub fn from_world_transform(
+        transform: engine_core::spatial::WorldTransform,
+    ) -> EngineResult<Self> {
+        Ok(Self {
+            position: Vec3::from_world_position(transform.position)?,
+            rotation: Rotation::from_world_rotation(transform.rotation)?,
+        })
+    }
+
+    /// Convert a physics transform into the backend-independent world form.
+    pub fn to_world_transform(self) -> EngineResult<engine_core::spatial::WorldTransform> {
+        Ok(engine_core::spatial::WorldTransform::new(
+            self.position.to_world_position(),
+            self.rotation.to_world_rotation()?,
+        ))
+    }
 }
 
 /// Supported collision shapes for the initial rigid-body adapter.
