@@ -1,5 +1,8 @@
 use engine_core::spatial::{WorldPosition, WorldRotation, WorldTransform};
-use engine_world::{CellCoord, MapHeading, MapPosition, WorldBounds, WorldCellId, WorldId};
+use engine_world::{
+    CellCoord, CellDimensions, CellRegistry, CellSourceMetadata, MapHeading, MapPosition,
+    WorldBounds, WorldCellId, WorldId,
+};
 
 #[test]
 fn map_east_north_and_elevation_convert_to_y_up_world_axes() {
@@ -89,4 +92,88 @@ fn bounds_validate_order_and_include_edges() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn configurable_cell_dimensions_map_rectangular_cells_across_boundaries() {
+    let dimensions = CellDimensions::new(128.0, 96.0).unwrap();
+    assert_eq!(dimensions.width_x_m(), 128.0);
+    assert_eq!(dimensions.depth_z_m(), 96.0);
+    assert_eq!(
+        dimensions
+            .coord_for_position(WorldPosition::new(128.0, 10.0, -0.1))
+            .unwrap(),
+        CellCoord { x: 1, z: -1 }
+    );
+    assert_eq!(
+        dimensions.bounds(CellCoord { x: -1, z: 1 }).unwrap(),
+        engine_world::CellBounds {
+            min_x_m: -128.0,
+            max_x_m: 0.0,
+            min_z_m: 96.0,
+            max_z_m: 192.0,
+        }
+    );
+    assert!(CellDimensions::new(0.0, 96.0).is_err());
+}
+
+#[test]
+fn cell_registry_has_stable_order_independent_ids_and_source_metadata() {
+    let world = WorldId::new("world.river_town").unwrap();
+    let dimensions = CellDimensions::new(128.0, 128.0).unwrap();
+    let mut first = CellRegistry::new(world.clone(), dimensions);
+    let mut second = CellRegistry::new(world, dimensions);
+    let left = CellCoord { x: -1, z: 2 };
+    let right = CellCoord { x: 0, z: 2 };
+
+    first
+        .register(
+            right,
+            CellSourceMetadata {
+                references: vec!["asset.district_east".to_owned()],
+            },
+        )
+        .unwrap();
+    first.register(left, CellSourceMetadata::default()).unwrap();
+    second
+        .register(left, CellSourceMetadata::default())
+        .unwrap();
+    second
+        .register(
+            right,
+            CellSourceMetadata {
+                references: vec!["asset.district_east".to_owned()],
+            },
+        )
+        .unwrap();
+
+    assert_eq!(first.get(left).unwrap().id, second.get(left).unwrap().id);
+    assert_eq!(
+        first.iter().map(|cell| cell.id.coord).collect::<Vec<_>>(),
+        vec![left, right]
+    );
+    assert_eq!(
+        first.get(right).unwrap().source.references,
+        ["asset.district_east"]
+    );
+    assert!(first.register(left, CellSourceMetadata::default()).is_err());
+    assert!(
+        first
+            .register(
+                CellCoord { x: 3, z: 4 },
+                CellSourceMetadata {
+                    references: vec!["  ".to_owned()],
+                }
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn cell_bounds_convert_to_renderer_neutral_vertical_debug_box() {
+    let dimensions = CellDimensions::new(128.0, 96.0).unwrap();
+    let bounds = dimensions.bounds(CellCoord { x: -1, z: 1 }).unwrap();
+    let (center, size) = bounds.debug_box(0.0, 12.0).unwrap();
+    assert_eq!(center, WorldPosition::new(-64.0, 6.0, 144.0));
+    assert_eq!(size, WorldPosition::new(128.0, 12.0, 96.0));
 }

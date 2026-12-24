@@ -13,8 +13,10 @@ introduce explicit owned handles and release semantics.
 
 The blockout example uses `CameraController`: right mouse drag orbits, middle
 drag pans, and wheel input zooms. `RenderPrimitive` supports grid, RGB axes,
-wire bounds, and cubes. The renderer validates scene dimensions and returns
-actionable `EngineError` values before issuing backend draws.
+wire bounds, and cubes. It also registers two sample `engine_world` cells and
+draws their bounds through renderer-neutral debug primitives. The renderer
+validates scene dimensions and returns actionable `EngineError` values before
+issuing backend draws.
 
 Run the scene with:
 

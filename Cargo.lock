@@ -482,6 +482,7 @@ version = "0.1.0"
 dependencies = [
  "engine_assets",
  "engine_runtime",
+ "engine_world",
  "tracing",
  "tracing-subscriber",
 ]
@@ -510,6 +511,7 @@ name = "engine_renderer"
 version = "0.1.0"
 dependencies = [
  "engine_core",
+ "engine_world",
  "raylib",
 ]
 

@@ -10,7 +10,20 @@ fn help_lists_project_validation_and_perf_commands() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 help");
     assert!(stdout.contains("project validate"));
+    assert!(stdout.contains("world cell"));
     assert!(stdout.contains("perf report"));
+}
+
+#[test]
+fn inspects_configurable_cell_bounds_from_cli() {
+    let output = cli()
+        .args(["world", "cell", "world.river_town", "-1", "1", "128", "96"])
+        .output()
+        .expect("run world cell inspection");
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert!(stdout.contains("Cell world.river_town at (-1, 1)"));
+    assert!(stdout.contains("X [-128, 0) m, Z [96, 192) m"));
 }
 
 #[test]

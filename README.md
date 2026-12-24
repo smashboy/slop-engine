@@ -26,6 +26,7 @@ Dependency direction is one way: subsystem crates may use `engine_core`; `engine
 - `cargo clippy --workspace --all-targets` runs workspace lint checks.
 - `cargo run -p engine_cli -- --help` lists developer commands.
 - `cargo run -p engine_cli -- project validate examples/minimal-project/project.toml` validates the example project.
+- `cargo run -p engine_cli -- world cell world.blockout 0 0 128 128` inspects a stable cell identity and its bounds.
 
 Rust formatting uses `rustfmt` defaults. Shared lint configuration is in the root `Cargo.toml`.
 

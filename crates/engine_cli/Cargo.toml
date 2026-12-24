@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 engine_assets = { path = "../engine_assets" }
 engine_runtime = { path = "../engine_runtime" }
+engine_world = { path = "../engine_world" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

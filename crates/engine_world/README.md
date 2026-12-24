@@ -16,4 +16,10 @@ Backend-independent spatial identity and world-coordinate conventions.
 
 Cell size is a project setting. The coordinate helper uses mathematical floor,
 so negative coordinates and exact boundaries have deterministic cell results.
+`CellDimensions` permits distinct X width and Z depth. `CellRegistry` stores
+cells in coordinate order, rejects duplicate cell coordinates, and keeps source
+references beside stable IDs. `CellBounds::debug_box` provides renderer-neutral
+center/size values for a caller to turn into debug bounds. The CLI can inspect a
+cell with `engine-cli world cell <world-id> <x> <z> <width-m> <depth-m>`.
+
 Origin rebasing and geospatial references are not part of the initial model.

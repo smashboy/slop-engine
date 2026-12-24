@@ -3,6 +3,7 @@ use engine_renderer::{
     CameraController, MaterialDescription, MeshDescription, MeshGeometry, RenderPrimitive,
     RenderTransform, Renderer, RendererConfig, Rgba8, StaticMesh, Vec3,
 };
+use engine_world::{CellCoord, CellDimensions, CellRegistry, CellSourceMetadata, WorldId};
 
 fn main() -> EngineResult<()> {
     let config = RendererConfig::new("Open World Engine - Blockout Scene", 1280, 720)?;
@@ -51,7 +52,24 @@ fn main() -> EngineResult<()> {
         },
     };
     let meshes = [ground, house, tower];
-    let debug = [
+    let mut world_cells = CellRegistry::new(
+        WorldId::new("world.blockout")?,
+        CellDimensions::new(16.0, 16.0)?,
+    );
+    world_cells.register(
+        CellCoord { x: 0, z: 0 },
+        CellSourceMetadata {
+            references: vec!["source/blockout-center.toml".to_owned()],
+        },
+    )?;
+    world_cells.register(
+        CellCoord { x: 1, z: 0 },
+        CellSourceMetadata {
+            references: vec!["source/blockout-east.toml".to_owned()],
+        },
+    )?;
+
+    let mut debug = vec![
         RenderPrimitive::Grid {
             slices: 40,
             spacing: 1.0,
@@ -66,6 +84,14 @@ fn main() -> EngineResult<()> {
             color: Rgba8::RED,
         },
     ];
+    for cell in world_cells.iter() {
+        let (center, size) = world_cells.bounds(cell.id.coord)?.debug_box(0.0, 8.0)?;
+        debug.push(RenderPrimitive::Bounds {
+            center: Vec3::from_world_position(center)?,
+            size: Vec3::from_world_position(size)?,
+            color: Rgba8::new(70, 190, 110, 255),
+        });
+    }
 
     while !renderer.should_close() {
         camera.update(renderer.camera_input())?;

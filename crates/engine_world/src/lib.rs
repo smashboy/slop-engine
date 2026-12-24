@@ -5,6 +5,7 @@
 //! do not depend on ECS entity allocation or renderer mesh handles.
 
 use engine_core::{EngineError, EngineResult};
+use std::collections::BTreeMap;
 
 pub use engine_core::spatial::{WorldPosition, WorldRotation, WorldTransform};
 
@@ -135,9 +136,6 @@ impl CellCoord {
     /// Cell boundaries belong to the cell on their positive side; negative
     /// coordinates use mathematical floor (`-0.1m` maps to cell `-1`).
     pub fn from_position(position: WorldPosition, cell_size_m: f64) -> EngineResult<Self> {
-        if !position.is_finite() {
-            return Err(EngineError::new("cell lookup position must be finite"));
-        }
         if !cell_size_m.is_finite() || cell_size_m <= 0.0 {
             return Err(EngineError::new(
                 "world cell size must be finite and greater than zero metres",
@@ -145,17 +143,7 @@ impl CellCoord {
         }
         let x = (position.x_m / cell_size_m).floor();
         let z = (position.z_m / cell_size_m).floor();
-        let lower = i64::MIN as f64;
-        let upper_exclusive = -(i64::MIN as f64);
-        if x < lower || x >= upper_exclusive || z < lower || z >= upper_exclusive {
-            return Err(EngineError::new(
-                "world position exceeds the supported cell coordinate range",
-            ));
-        }
-        Ok(Self {
-            x: x as i64,
-            z: z as i64,
-        })
+        cell_coord_from_indices(position, x, z)
     }
 }
 
@@ -174,6 +162,251 @@ impl WorldCellId {
     pub const fn new(world: WorldId, coord: CellCoord) -> Self {
         Self { world, coord }
     }
+}
+
+/// Configurable regular-grid cell width/depth in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CellDimensions {
+    /// Cell width along world X.
+    width_x_m: f64,
+    /// Cell depth along world Z.
+    depth_z_m: f64,
+}
+
+impl CellDimensions {
+    /// Create positive finite horizontal cell dimensions.
+    pub fn new(width_x_m: f64, depth_z_m: f64) -> EngineResult<Self> {
+        if !width_x_m.is_finite() || !depth_z_m.is_finite() || width_x_m <= 0.0 || depth_z_m <= 0.0
+        {
+            return Err(EngineError::new(
+                "world cell width and depth must be finite and greater than zero metres",
+            ));
+        }
+        Ok(Self {
+            width_x_m,
+            depth_z_m,
+        })
+    }
+
+    /// Configured width along world X in metres.
+    #[must_use]
+    pub const fn width_x_m(self) -> f64 {
+        self.width_x_m
+    }
+
+    /// Configured depth along world Z in metres.
+    #[must_use]
+    pub const fn depth_z_m(self) -> f64 {
+        self.depth_z_m
+    }
+
+    /// Find the cell containing a world position using mathematical floor.
+    pub fn coord_for_position(self, position: WorldPosition) -> EngineResult<CellCoord> {
+        let x = (position.x_m / self.width_x_m).floor();
+        let z = (position.z_m / self.depth_z_m).floor();
+        cell_coord_from_indices(position, x, z)
+    }
+
+    /// Calculate inclusive minimum and exclusive maximum XZ boundaries for a
+    /// cell coordinate.
+    pub fn bounds(self, coord: CellCoord) -> EngineResult<CellBounds> {
+        let min_x_m = coord.x as f64 * self.width_x_m;
+        let min_z_m = coord.z as f64 * self.depth_z_m;
+        let max_x_m = (coord.x as f64 + 1.0) * self.width_x_m;
+        let max_z_m = (coord.z as f64 + 1.0) * self.depth_z_m;
+        if ![min_x_m, min_z_m, max_x_m, max_z_m]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return Err(EngineError::new(
+                "cell bounds exceed the finite world coordinate range",
+            ));
+        }
+        Ok(CellBounds {
+            min_x_m,
+            max_x_m,
+            min_z_m,
+            max_z_m,
+        })
+    }
+}
+
+/// Horizontal extent of one cell, with a half-open max boundary.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CellBounds {
+    /// Minimum world X in metres, inclusive.
+    pub min_x_m: f64,
+    /// Maximum world X in metres, exclusive.
+    pub max_x_m: f64,
+    /// Minimum world Z in metres, inclusive.
+    pub min_z_m: f64,
+    /// Maximum world Z in metres, exclusive.
+    pub max_z_m: f64,
+}
+
+impl CellBounds {
+    /// Center point for rendering a vertical wire box from `min_y_m` to
+    /// `max_y_m`, along with its width/height/depth in metres.
+    pub fn debug_box(
+        self,
+        min_y_m: f64,
+        max_y_m: f64,
+    ) -> EngineResult<(WorldPosition, WorldPosition)> {
+        if !min_y_m.is_finite() || !max_y_m.is_finite() || min_y_m >= max_y_m {
+            return Err(EngineError::new(
+                "cell debug box requires finite, increasing vertical bounds",
+            ));
+        }
+        let center = WorldPosition::new(
+            (self.min_x_m + self.max_x_m) * 0.5,
+            (min_y_m + max_y_m) * 0.5,
+            (self.min_z_m + self.max_z_m) * 0.5,
+        );
+        let size = WorldPosition::new(
+            self.max_x_m - self.min_x_m,
+            max_y_m - min_y_m,
+            self.max_z_m - self.min_z_m,
+        );
+        if !center.is_finite() || !size.is_finite() {
+            return Err(EngineError::new(
+                "cell debug box exceeds the finite world coordinate range",
+            ));
+        }
+        Ok((center, size))
+    }
+}
+
+/// Authored source references associated with a cell.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CellSourceMetadata {
+    /// Stable asset IDs or source-relative paths for this cell's content.
+    pub references: Vec<String>,
+}
+
+/// A registered world cell and its authored source metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldCell {
+    /// Stable identity derived from world ID and coordinates.
+    pub id: WorldCellId,
+    /// Source references used to build this cell's static data.
+    pub source: CellSourceMetadata,
+}
+
+/// Deterministically ordered registry of authored cells for one world.
+#[derive(Clone, Debug)]
+pub struct CellRegistry {
+    world: WorldId,
+    dimensions: CellDimensions,
+    cells: BTreeMap<CellCoord, WorldCell>,
+}
+
+impl CellRegistry {
+    /// Create an empty registry with project-configured cell dimensions.
+    #[must_use]
+    pub fn new(world: WorldId, dimensions: CellDimensions) -> Self {
+        Self {
+            world,
+            dimensions,
+            cells: BTreeMap::new(),
+        }
+    }
+
+    /// The configured horizontal dimensions used for mapping and bounds.
+    #[must_use]
+    pub const fn dimensions(&self) -> CellDimensions {
+        self.dimensions
+    }
+
+    /// Map a position to this registry's stable cell ID.
+    pub fn cell_id_for_position(&self, position: WorldPosition) -> EngineResult<WorldCellId> {
+        Ok(WorldCellId::new(
+            self.world.clone(),
+            self.dimensions.coord_for_position(position)?,
+        ))
+    }
+
+    /// Register a cell by coordinate. Re-registering a coordinate is an error
+    /// so authored duplicates are visible instead of silently replacing data.
+    pub fn register(
+        &mut self,
+        coord: CellCoord,
+        source: CellSourceMetadata,
+    ) -> EngineResult<&WorldCell> {
+        if source
+            .references
+            .iter()
+            .any(|reference| reference.trim().is_empty())
+        {
+            return Err(EngineError::new(format!(
+                "cell ({}, {}) has an empty source reference",
+                coord.x, coord.z
+            )));
+        }
+        let cell = WorldCell {
+            id: WorldCellId::new(self.world.clone(), coord),
+            source,
+        };
+        match self.cells.entry(coord) {
+            std::collections::btree_map::Entry::Vacant(entry) => Ok(entry.insert(cell)),
+            std::collections::btree_map::Entry::Occupied(_) => Err(EngineError::new(format!(
+                "world '{}' already has cell ({}, {})",
+                self.world.as_str(),
+                coord.x,
+                coord.z
+            ))),
+        }
+    }
+
+    /// Get a registered cell by stable grid coordinate.
+    #[must_use]
+    pub fn get(&self, coord: CellCoord) -> Option<&WorldCell> {
+        self.cells.get(&coord)
+    }
+
+    /// Get a cell's horizontal bounds using the registry's configured size.
+    pub fn bounds(&self, coord: CellCoord) -> EngineResult<CellBounds> {
+        self.dimensions.bounds(coord)
+    }
+
+    /// Iterate registered cells in stable X-then-Z coordinate order.
+    pub fn iter(&self) -> impl Iterator<Item = &WorldCell> {
+        self.cells.values()
+    }
+
+    /// Number of registered cells.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    /// Whether no cells are registered.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+}
+
+fn cell_coord_from_indices(position: WorldPosition, x: f64, z: f64) -> EngineResult<CellCoord> {
+    if !position.is_finite() {
+        return Err(EngineError::new("cell lookup position must be finite"));
+    }
+    let lower = i64::MIN as f64;
+    let upper_exclusive = -(i64::MIN as f64);
+    if !x.is_finite()
+        || !z.is_finite()
+        || x < lower
+        || x >= upper_exclusive
+        || z < lower
+        || z >= upper_exclusive
+    {
+        return Err(EngineError::new(
+            "world position exceeds the supported cell coordinate range",
+        ));
+    }
+    Ok(CellCoord {
+        x: x as i64,
+        z: z as i64,
+    })
 }
 
 fn valid_stable_id(value: &str) -> bool {
