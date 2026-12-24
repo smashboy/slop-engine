@@ -4,5 +4,7 @@
 //! - [`error`] defines the common recoverable error and result convention.
 
 pub mod error;
+pub mod event;
+pub mod time;
 
 pub use error::{EngineError, EngineResult};

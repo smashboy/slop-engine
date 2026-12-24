@@ -1,9 +1,21 @@
-# engine_core
+# `engine_core`
 
-Foundational, backend-independent contracts shared across engine crates. Keep this crate free of domain and platform dependencies.
+Backend-independent contracts shared across engine subsystems.
 
-## Modules
+## Time
 
-- `error`: common recoverable `EngineError` and `EngineResult<T>` convention.
+- `FrameTime` records real elapsed duration and the latest frame delta.
+- `FixedTime` records completed simulation ticks and their fixed-step elapsed
+  duration.
+- `WorldTime` records in-game elapsed seconds advanced by real time times a
+  non-negative acceleration scalar.
+- `engine_runtime::FixedTickDriver` accumulates frame durations and emits the
+  number of complete fixed steps due.
 
-Add stable IDs, time primitives, math conventions, events, and diagnostics here only when their foundation slices define them.
+## Events and commands
+
+Use `EventQueue<E>` for typed facts that have already happened and
+`CommandQueue<C>` for typed requests that an owning subsystem must handle.
+Each queue is FIFO and single-consumer. Ordering is guaranteed within a queue;
+there is no ordering between queues of different types. A command is not an
+event and its submission does not imply that the requested action succeeded.

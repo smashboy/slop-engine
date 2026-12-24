@@ -5,10 +5,13 @@ Focused Rust engine for single-player, third-person open-world RPGs. Product and
 ## Workspace
 
 - `engine_core`: backend-independent foundational contracts.
-- `engine_ecs`: ECS and scheduling integration; depends on core.
+- `engine_ecs`: standalone ECS and scheduling integration; may use core contracts as they are introduced.
 - `engine_renderer`: engine-owned rendering boundary; depends on core.
 - `engine_physics`: engine-owned Jolt physics boundary; depends on core.
 - `engine_runtime`: composition root; depends on the foundation crates.
+
+`engine_core` owns backend-independent time values and typed event/command
+queues. `engine_runtime` owns the fixed-tick accumulator and host scheduling.
 
 Dependency direction is one way: subsystem crates may use `engine_core`; `engine_runtime` composes them. Core has no crate dependencies. Do not add a crate until a slice needs its ownership boundary.
 

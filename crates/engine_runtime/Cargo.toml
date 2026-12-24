@@ -5,5 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+engine_core = { path = "../engine_core" }
+
 [lints]
 workspace = true
