@@ -1,0 +1,110 @@
+use engine_renderer::{
+    Camera3D, CameraController, CameraInput, MaterialDescription, MeshDescription, MeshGeometry,
+    RenderPrimitive, RenderTransform, RendererConfig, Rgba8, StaticMesh, Vec3,
+    validate_render_scene,
+};
+
+#[test]
+fn rejects_invalid_window_dimensions_and_titles() {
+    assert!(RendererConfig::new("demo", 0, 480).is_err());
+    assert!(RendererConfig::new("  ", 640, 480).is_err());
+}
+
+#[test]
+fn rejects_invalid_camera_field_of_view() {
+    assert!(Camera3D::perspective(Vec3::ZERO, Vec3::ZERO, Vec3::UP, 180.0).is_err());
+    assert!(Camera3D::perspective(Vec3::ZERO, Vec3::ZERO, Vec3::UP, f32::NAN).is_err());
+    assert!(
+        Camera3D::perspective(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(0.0, 2.0, 0.0),
+            45.0,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn orbit_camera_responds_to_orbit_pan_and_zoom_input() {
+    let mut controller = CameraController::new(Vec3::ZERO);
+    let before = controller.camera().expect("valid initial camera");
+    controller
+        .update(CameraInput {
+            orbit_delta: (50.0, -20.0),
+            pan_delta: (10.0, 5.0),
+            zoom_delta: 2.0,
+        })
+        .expect("finite input");
+    let after = controller.camera().expect("valid updated camera");
+    assert_ne!(before.position, after.position);
+    assert_ne!(before.target, after.target);
+}
+
+#[test]
+fn rejects_non_finite_camera_input_and_invalid_mesh_dimensions() {
+    let mut controller = CameraController::new(Vec3::ZERO);
+    assert!(
+        controller
+            .update(CameraInput {
+                orbit_delta: (f32::NAN, 0.0),
+                ..CameraInput::default()
+            })
+            .is_err()
+    );
+
+    let invalid_box = StaticMesh {
+        mesh: MeshDescription {
+            geometry: MeshGeometry::Box {
+                size: Vec3::new(1.0, 0.0, 1.0),
+            },
+        },
+        transform: RenderTransform::IDENTITY,
+        material: MaterialDescription::NEUTRAL,
+    };
+    assert!(validate_render_scene(&[invalid_box], &[]).is_err());
+}
+
+#[test]
+fn accepts_neutral_mesh_and_debug_blockout_scene() {
+    let box_mesh = StaticMesh {
+        mesh: MeshDescription {
+            geometry: MeshGeometry::Box {
+                size: Vec3::new(4.0, 3.0, 5.0),
+            },
+        },
+        transform: RenderTransform {
+            translation: Vec3::new(2.0, 1.5, 0.0),
+            scale: Vec3::new(1.0, 1.0, 1.0),
+        },
+        material: MaterialDescription::NEUTRAL,
+    };
+    let plane = StaticMesh {
+        mesh: MeshDescription {
+            geometry: MeshGeometry::GroundPlane {
+                size_x: 40.0,
+                size_z: 40.0,
+            },
+        },
+        transform: RenderTransform::IDENTITY,
+        material: MaterialDescription {
+            color: Rgba8::new(95, 115, 90, 255),
+        },
+    };
+    let debug = [
+        RenderPrimitive::Grid {
+            slices: 20,
+            spacing: 1.0,
+        },
+        RenderPrimitive::Axes {
+            origin: Vec3::ZERO,
+            length: 3.0,
+        },
+        RenderPrimitive::Bounds {
+            center: Vec3::new(2.0, 1.5, 0.0),
+            size: Vec3::new(4.0, 3.0, 5.0),
+            color: Rgba8::RED,
+        },
+    ];
+    assert!(validate_render_scene(&[box_mesh, plane], &debug).is_ok());
+}

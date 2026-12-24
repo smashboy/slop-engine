@@ -5,7 +5,7 @@
 
 use engine_core::{EngineError, EngineResult};
 use raylib::prelude::{
-    Camera3D as RaylibCamera3D, Color, RaylibDraw, RaylibDraw3D, RaylibMode3DExt, Vector3,
+    Camera3D as RaylibCamera3D, Color, RaylibDraw, RaylibDraw3D, RaylibMode3DExt, Vector2, Vector3,
 };
 use raylib::{RaylibHandle, RaylibThread};
 
@@ -81,6 +81,28 @@ impl Camera3D {
                 "camera vertical field of view must be finite and between 0 and 180 degrees (received {vertical_fov_degrees})"
             )));
         }
+        let direction = Vec3::new(
+            target.x - position.x,
+            target.y - position.y,
+            target.z - position.z,
+        );
+        let cross = Vec3::new(
+            direction.y * up.z - direction.z * up.y,
+            direction.z * up.x - direction.x * up.z,
+            direction.x * up.y - direction.y * up.x,
+        );
+        let vectors = [
+            position.x, position.y, position.z, target.x, target.y, target.z, up.x, up.y, up.z,
+        ];
+        if vectors.iter().any(|value| !value.is_finite())
+            || direction.x * direction.x + direction.y * direction.y + direction.z * direction.z
+                <= 1.0e-10
+            || cross.x * cross.x + cross.y * cross.y + cross.z * cross.z <= 1.0e-10
+        {
+            return Err(EngineError::new(
+                "camera position, target, and up vector must be finite and non-degenerate",
+            ));
+        }
         Ok(Self {
             position,
             target,
@@ -96,6 +118,75 @@ impl Camera3D {
             self.up.to_raylib(),
             self.vertical_fov_degrees,
         )
+    }
+}
+
+/// Mouse input consumed by [`CameraController`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CameraInput {
+    /// Pixel delta while the orbit button is held.
+    pub orbit_delta: (f32, f32),
+    /// Pixel delta while the pan button is held.
+    pub pan_delta: (f32, f32),
+    /// Wheel delta; positive values zoom in.
+    pub zoom_delta: f32,
+}
+
+/// Orbit camera state for blockout and editor testing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraController {
+    target: Vec3,
+    yaw_radians: f32,
+    pitch_radians: f32,
+    distance: f32,
+    vertical_fov_degrees: f32,
+}
+
+impl CameraController {
+    /// Create an orbit camera around `target` with a neutral elevated view.
+    pub fn new(target: Vec3) -> Self {
+        Self {
+            target,
+            yaw_radians: 0.72,
+            pitch_radians: 0.52,
+            distance: 14.0,
+            vertical_fov_degrees: 45.0,
+        }
+    }
+
+    /// Update the orbit, pan, and zoom state from engine-owned input values.
+    pub fn update(&mut self, input: CameraInput) -> EngineResult<()> {
+        let values = [
+            input.orbit_delta.0,
+            input.orbit_delta.1,
+            input.pan_delta.0,
+            input.pan_delta.1,
+            input.zoom_delta,
+        ];
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(EngineError::new(
+                "camera input deltas must contain only finite values",
+            ));
+        }
+
+        self.yaw_radians -= input.orbit_delta.0 * 0.006;
+        self.pitch_radians = (self.pitch_radians - input.orbit_delta.1 * 0.006).clamp(-1.45, 1.45);
+        let pan_scale = self.distance * 0.0015;
+        self.target.x -= input.pan_delta.0 * pan_scale;
+        self.target.z += input.pan_delta.1 * pan_scale;
+        self.distance = (self.distance * (1.0 - input.zoom_delta * 0.1)).clamp(2.0, 200.0);
+        Ok(())
+    }
+
+    /// Produce the engine-owned camera description for rendering.
+    pub fn camera(self) -> EngineResult<Camera3D> {
+        let horizontal = self.distance * self.pitch_radians.cos();
+        let position = Vec3::new(
+            self.target.x + horizontal * self.yaw_radians.sin(),
+            self.target.y + self.distance * self.pitch_radians.sin(),
+            self.target.z + horizontal * self.yaw_radians.cos(),
+        );
+        Camera3D::perspective(position, self.target, Vec3::UP, self.vertical_fov_degrees)
     }
 }
 
@@ -122,6 +213,65 @@ impl Rgba8 {
     }
 }
 
+/// Minimal mesh geometry supported by the blockout renderer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MeshGeometry {
+    /// Axis-aligned box described by its local-space dimensions.
+    Box { size: Vec3 },
+    /// Horizontal XZ plane described by its width and depth.
+    GroundPlane { size_x: f32, size_z: f32 },
+}
+
+/// Engine-owned static mesh description submitted for a frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshDescription {
+    /// Geometry for the current blockout renderer.
+    pub geometry: MeshGeometry,
+}
+
+/// Position and scale for a submitted mesh. Rotation is deferred until the
+/// renderer has a general mesh resource path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderTransform {
+    /// World-space center/position.
+    pub translation: Vec3,
+    /// Per-axis scale multiplier.
+    pub scale: Vec3,
+}
+
+impl RenderTransform {
+    /// Identity transform at the origin.
+    pub const IDENTITY: Self = Self {
+        translation: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+    };
+}
+
+/// Simple neutral color material for blockout meshes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaterialDescription {
+    /// Diffuse/tint color.
+    pub color: Rgba8,
+}
+
+impl MaterialDescription {
+    /// Default whitebox material.
+    pub const NEUTRAL: Self = Self {
+        color: Rgba8::new(205, 205, 198, 255),
+    };
+}
+
+/// One static mesh instance in the submitted scene.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StaticMesh {
+    /// Frame-owned mesh description.
+    pub mesh: MeshDescription,
+    /// World placement and scale.
+    pub transform: RenderTransform,
+    /// Neutral or debug material.
+    pub material: MaterialDescription,
+}
+
 /// Small set of engine-owned debug primitives for the renderer bootstrap.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RenderPrimitive {
@@ -133,6 +283,15 @@ pub enum RenderPrimitive {
     Grid {
         slices: i32,
         spacing: f32,
+    },
+    Axes {
+        origin: Vec3,
+        length: f32,
+    },
+    Bounds {
+        center: Vec3,
+        size: Vec3,
+        color: Rgba8,
     },
 }
 
@@ -174,6 +333,34 @@ impl Renderer {
         self.raylib.window_should_close()
     }
 
+    /// Read renderer input for the blockout orbit camera. Right drag orbits,
+    /// middle drag pans, and the mouse wheel zooms. Raylib input remains private
+    /// to this crate.
+    #[must_use]
+    pub fn camera_input(&self) -> CameraInput {
+        use raylib::consts::MouseButton;
+        let delta = self.raylib.get_mouse_delta();
+        let orbiting = self
+            .raylib
+            .is_mouse_button_down(MouseButton::MOUSE_BUTTON_RIGHT);
+        let panning = self
+            .raylib
+            .is_mouse_button_down(MouseButton::MOUSE_BUTTON_MIDDLE);
+        CameraInput {
+            orbit_delta: if orbiting {
+                (delta.x, delta.y)
+            } else {
+                (0.0, 0.0)
+            },
+            pan_delta: if panning {
+                (delta.x, delta.y)
+            } else {
+                (0.0, 0.0)
+            },
+            zoom_delta: self.raylib.get_mouse_wheel_move(),
+        }
+    }
+
     /// Begins and ends one frame, submitting the camera and engine primitives.
     pub fn render_frame(
         &mut self,
@@ -181,9 +368,45 @@ impl Renderer {
         background: Rgba8,
         primitives: &[RenderPrimitive],
     ) -> EngineResult<()> {
+        self.render_scene(camera, background, &[], primitives)
+    }
+
+    /// Submit frame-owned static meshes and debug primitives through the
+    /// engine renderer API. Mesh/material descriptions live through this call;
+    /// this backend does not retain GPU handles after the frame.
+    pub fn render_scene(
+        &mut self,
+        camera: Camera3D,
+        background: Rgba8,
+        meshes: &[StaticMesh],
+        primitives: &[RenderPrimitive],
+    ) -> EngineResult<()> {
+        validate_render_scene(meshes, primitives)?;
         let mut drawing = self.raylib.begin_drawing(&self.thread);
         drawing.clear_background(background.to_raylib());
         drawing.draw_mode3D(camera.to_raylib(), |mut scene| {
+            for instance in meshes {
+                match instance.mesh.geometry {
+                    MeshGeometry::Box { size } => scene.draw_cube_v(
+                        instance.transform.translation.to_raylib(),
+                        Vec3::new(
+                            size.x * instance.transform.scale.x,
+                            size.y * instance.transform.scale.y,
+                            size.z * instance.transform.scale.z,
+                        )
+                        .to_raylib(),
+                        instance.material.color.to_raylib(),
+                    ),
+                    MeshGeometry::GroundPlane { size_x, size_z } => scene.draw_plane(
+                        instance.transform.translation.to_raylib(),
+                        Vector2::new(
+                            size_x * instance.transform.scale.x,
+                            size_z * instance.transform.scale.z,
+                        ),
+                        instance.material.color.to_raylib(),
+                    ),
+                }
+            }
             for primitive in primitives {
                 match *primitive {
                     RenderPrimitive::Cube {
@@ -192,6 +415,33 @@ impl Renderer {
                         color,
                     } => scene.draw_cube_v(center.to_raylib(), size.to_raylib(), color.to_raylib()),
                     RenderPrimitive::Grid { slices, spacing } => scene.draw_grid(slices, spacing),
+                    RenderPrimitive::Axes { origin, length } => {
+                        let start = origin.to_raylib();
+                        scene.draw_line3D(
+                            start,
+                            Vec3::new(origin.x + length, origin.y, origin.z).to_raylib(),
+                            Color::RED,
+                        );
+                        scene.draw_line3D(
+                            start,
+                            Vec3::new(origin.x, origin.y + length, origin.z).to_raylib(),
+                            Color::GREEN,
+                        );
+                        scene.draw_line3D(
+                            start,
+                            Vec3::new(origin.x, origin.y, origin.z + length).to_raylib(),
+                            Color::BLUE,
+                        );
+                    }
+                    RenderPrimitive::Bounds {
+                        center,
+                        size,
+                        color,
+                    } => scene.draw_cube_wires_v(
+                        center.to_raylib(),
+                        size.to_raylib(),
+                        color.to_raylib(),
+                    ),
                 }
             }
         });
@@ -199,19 +449,80 @@ impl Renderer {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Camera3D, RendererConfig, Vec3};
-
-    #[test]
-    fn rejects_invalid_window_dimensions_and_titles() {
-        assert!(RendererConfig::new("demo", 0, 480).is_err());
-        assert!(RendererConfig::new("  ", 640, 480).is_err());
+/// Validate engine-owned scene descriptions before passing them to the backend.
+pub fn validate_render_scene(
+    meshes: &[StaticMesh],
+    primitives: &[RenderPrimitive],
+) -> EngineResult<()> {
+    for (index, mesh) in meshes.iter().enumerate() {
+        let scale = mesh.transform.scale;
+        let position = mesh.transform.translation;
+        let fields = [
+            position.x, position.y, position.z, scale.x, scale.y, scale.z,
+        ];
+        if fields.iter().any(|value| !value.is_finite())
+            || scale.x <= 0.0
+            || scale.y <= 0.0
+            || scale.z <= 0.0
+        {
+            return Err(EngineError::new(format!(
+                "static mesh at index {index} has non-finite position or non-positive/non-finite scale"
+            )));
+        }
+        let valid_geometry = match mesh.mesh.geometry {
+            MeshGeometry::Box { size } => {
+                size.x.is_finite()
+                    && size.y.is_finite()
+                    && size.z.is_finite()
+                    && size.x > 0.0
+                    && size.y > 0.0
+                    && size.z > 0.0
+            }
+            MeshGeometry::GroundPlane { size_x, size_z } => {
+                size_x.is_finite() && size_z.is_finite() && size_x > 0.0 && size_z > 0.0
+            }
+        };
+        if !valid_geometry {
+            return Err(EngineError::new(format!(
+                "static mesh at index {index} has invalid dimensions"
+            )));
+        }
     }
-
-    #[test]
-    fn rejects_invalid_camera_field_of_view() {
-        assert!(Camera3D::perspective(Vec3::ZERO, Vec3::ZERO, Vec3::UP, 180.0).is_err());
-        assert!(Camera3D::perspective(Vec3::ZERO, Vec3::ZERO, Vec3::UP, f32::NAN).is_err());
+    for (index, primitive) in primitives.iter().enumerate() {
+        match *primitive {
+            RenderPrimitive::Grid { slices, spacing } => {
+                if slices <= 0 || !spacing.is_finite() || spacing <= 0.0 {
+                    return Err(EngineError::new(format!(
+                        "debug grid at index {index} requires positive slices and finite positive spacing"
+                    )));
+                }
+            }
+            RenderPrimitive::Axes { origin, length } => {
+                if ![origin.x, origin.y, origin.z, length]
+                    .iter()
+                    .all(|value| value.is_finite())
+                    || length <= 0.0
+                {
+                    return Err(EngineError::new(format!(
+                        "debug axes at index {index} require a finite origin and positive finite length"
+                    )));
+                }
+            }
+            RenderPrimitive::Bounds { center, size, .. }
+            | RenderPrimitive::Cube { center, size, .. } => {
+                if ![center.x, center.y, center.z, size.x, size.y, size.z]
+                    .iter()
+                    .all(|value| value.is_finite())
+                    || size.x <= 0.0
+                    || size.y <= 0.0
+                    || size.z <= 0.0
+                {
+                    return Err(EngineError::new(format!(
+                        "debug primitive at index {index} requires a finite center and positive finite size"
+                    )));
+                }
+            }
+        }
     }
+    Ok(())
 }

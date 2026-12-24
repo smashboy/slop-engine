@@ -1,6 +1,26 @@
 # engine_renderer
 
-`Renderer` owns Raylib's window, frame guards, camera conversion, and debug primitive submission. The public camera, vector, color, and primitive types are engine-owned; Raylib types do not cross this crate boundary.
+`Renderer` owns Raylib's window, frame guards, camera conversion, static mesh submission, and debug primitive drawing. Public camera, mesh, material, transform, vector, color, and primitive descriptions are engine-owned; Raylib types do not cross this crate boundary.
+
+## Blockout scene API
+
+`StaticMesh` pairs a frame-owned `MeshDescription` (box or horizontal ground
+plane), a `RenderTransform` (translation and scale), and a neutral
+`MaterialDescription`. Pass these values to `Renderer::render_scene`; they are
+borrowed for the call and the initial backend retains no GPU resource handles.
+If a later renderer adds cached/uploaded meshes or materials, that API must
+introduce explicit owned handles and release semantics.
+
+The blockout example uses `CameraController`: right mouse drag orbits, middle
+drag pans, and wheel input zooms. `RenderPrimitive` supports grid, RGB axes,
+wire bounds, and cubes. The renderer validates scene dimensions and returns
+actionable `EngineError` values before issuing backend draws.
+
+Run the scene with:
+
+```text
+cargo run -p engine_renderer --example bootstrap
+```
 
 ## Thread ownership
 
