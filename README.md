@@ -7,7 +7,7 @@ Focused Rust engine for single-player, third-person open-world RPGs. Product and
 - `engine_core`: backend-independent foundational contracts.
 - `engine_ecs`: ECS and scheduling integration; depends on core.
 - `engine_renderer`: engine-owned rendering boundary; depends on core.
-- `engine_physics`: engine-owned physics boundary; depends on core.
+- `engine_physics`: engine-owned Jolt physics boundary; depends on core.
 - `engine_runtime`: composition root; depends on the foundation crates.
 
 Dependency direction is one way: subsystem crates may use `engine_core`; `engine_runtime` composes them. Core has no crate dependencies. Do not add a crate until a slice needs its ownership boundary.
@@ -20,3 +20,7 @@ Dependency direction is one way: subsystem crates may use `engine_core`; `engine
 - `cargo clippy --workspace --all-targets` runs workspace lint checks.
 
 Rust formatting uses `rustfmt` defaults. Shared lint configuration is in the root `Cargo.toml`.
+
+The renderer uses Raylib 6.0, which requires Rust 1.88+, CMake, MSVC C++ build tools on Windows, and LLVM's `libclang.dll` for binding generation. See [`engine_renderer`](crates/engine_renderer/README.md) for platform notes.
+
+The physics adapter uses `oxijolt` 2.x over Jolt Physics 5.7. Its verified prebuilt Windows MSVC library avoids a local C++ build on the primary target. See [`engine_physics`](crates/engine_physics/README.md) for coordinate and unit conventions.
