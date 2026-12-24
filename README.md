@@ -5,10 +5,12 @@ Focused Rust engine for single-player, third-person open-world RPGs. Product and
 ## Workspace
 
 - `engine_core`: backend-independent foundational contracts.
+- `engine_assets`: source project manifest loading and stable content identity.
 - `engine_ecs`: standalone ECS and scheduling integration; may use core contracts as they are introduced.
 - `engine_renderer`: engine-owned rendering boundary; depends on core.
 - `engine_physics`: engine-owned Jolt physics boundary; depends on core.
 - `engine_runtime`: composition root; depends on the foundation crates.
+- `engine_cli`: developer commands for project validation and performance reporting.
 
 `engine_core` owns backend-independent time values and typed event/command
 queues. `engine_runtime` owns the fixed-tick accumulator and host scheduling.
@@ -21,6 +23,8 @@ Dependency direction is one way: subsystem crates may use `engine_core`; `engine
 - `cargo check --workspace` compiles all workspace crates.
 - `cargo test --workspace` runs workspace tests.
 - `cargo clippy --workspace --all-targets` runs workspace lint checks.
+- `cargo run -p engine_cli -- --help` lists developer commands.
+- `cargo run -p engine_cli -- project validate examples/minimal-project/project.toml` validates the example project.
 
 Rust formatting uses `rustfmt` defaults. Shared lint configuration is in the root `Cargo.toml`.
 

@@ -1,0 +1,13 @@
+schema_version = 1
+id = "project.blockout"
+name = "Open World Blockout"
+
+[[assets]]
+id = "asset.placeholder_cube"
+kind = "model"
+source = "assets/placeholder_cube.glb"
+
+[[assets]]
+id = "asset.ground_material"
+kind = "material"
+source = "materials/ground.toml"

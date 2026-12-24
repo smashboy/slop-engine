@@ -3,9 +3,11 @@ resolver = "3"
 members = [
     "crates/engine_core",
     "crates/engine_ecs",
+    "crates/engine_assets",
     "crates/engine_physics",
     "crates/engine_renderer",
     "crates/engine_runtime",
+    "crates/engine_cli",
 ]
 
 [workspace.package]
@@ -16,6 +18,10 @@ rust-version = "1.88"
 [workspace.dependencies]
 bevy_ecs = { version = "0.17.3", default-features = false, features = ["std", "multi_threaded"] }
 oxijolt = "2.0.1"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "ansi"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

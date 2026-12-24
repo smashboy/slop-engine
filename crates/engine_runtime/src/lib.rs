@@ -2,7 +2,7 @@
 //!
 //! Runtime wiring belongs here; subsystem crates must not depend on this crate.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engine_core::{EngineError, EngineResult, time::FixedTime};
 
@@ -16,6 +16,92 @@ pub struct FixedTickDriver {
     step: Duration,
     accumulator: Duration,
     time: FixedTime,
+}
+
+/// Elapsed time measured for one named scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopeMeasurement {
+    /// Stable label supplied by the caller.
+    pub scope: &'static str,
+    /// Measured wall-clock duration.
+    pub elapsed: Duration,
+}
+
+/// A lightweight wall-clock timer for a named synchronous scope.
+#[derive(Debug)]
+pub struct ScopeTimer {
+    scope: &'static str,
+    started: Instant,
+}
+
+impl ScopeTimer {
+    /// Start measuring a scope. Call [`finish`](Self::finish) to obtain a sample.
+    #[must_use]
+    pub fn start(scope: &'static str) -> Self {
+        Self {
+            scope,
+            started: Instant::now(),
+        }
+    }
+
+    /// Stop the timer and return its measured duration.
+    #[must_use]
+    pub fn finish(self) -> ScopeMeasurement {
+        ScopeMeasurement {
+            scope: self.scope,
+            elapsed: self.started.elapsed(),
+        }
+    }
+}
+
+/// Aggregate timing values that a running host can report for frames and ticks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimingSummary {
+    /// Number of recorded samples.
+    pub samples: u64,
+    /// Last recorded sample duration.
+    pub last: Duration,
+    /// Longest recorded sample duration.
+    pub maximum: Duration,
+    /// Sum of recorded durations, saturating at `Duration::MAX`.
+    pub total: Duration,
+}
+
+impl TimingSummary {
+    fn record(&mut self, sample: Duration) {
+        self.samples = self.samples.saturating_add(1);
+        self.last = sample;
+        self.maximum = self.maximum.max(sample);
+        self.total = self.total.saturating_add(sample);
+    }
+
+    /// Arithmetic mean of recorded sample durations, or `None` without samples.
+    #[must_use]
+    pub fn average(self) -> Option<Duration> {
+        (self.samples > 0)
+            .then(|| Duration::from_secs_f64(self.total.as_secs_f64() / self.samples as f64))
+    }
+}
+
+/// Frame and fixed-tick timings supplied by the running host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RuntimePerformance {
+    /// Recorded full-frame work durations.
+    pub frames: TimingSummary,
+    /// Recorded individual fixed-tick work durations.
+    pub fixed_ticks: TimingSummary,
+}
+
+impl RuntimePerformance {
+    /// Record the measured duration of one complete frame's runtime work.
+    pub fn record_frame(&mut self, elapsed: Duration) {
+        self.frames.record(elapsed);
+    }
+
+    /// Record the measured duration of one complete fixed simulation tick.
+    pub fn record_fixed_tick(&mut self, elapsed: Duration) {
+        self.fixed_ticks.record(elapsed);
+    }
 }
 
 impl FixedTickDriver {
